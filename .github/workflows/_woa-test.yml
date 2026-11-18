@@ -404,8 +404,8 @@ jobs:
       # Exclude KNOWN_FAILING tests (scripts/known-failing/known_failing.py) by
       # appending `--exclude` to PYTORCH_WIN_TEST_RUN_TEST_EXTRA_ARGS. The default
       # base below must match pytorch-windows-test-shard.ps1. Per-test entries are
-      # passed as PYTEST_ADDOPTS --deselect args. Fails if an entry names no
-      # test file, or a test its file lacks.
+      # passed as PYTEST_ADDOPTS --deselect args. Fails if a whole-file entry
+      # names no test file; a per-test entry the checkout lacks only warns.
       - name: Apply known-failing excludes
         shell: powershell
         env:

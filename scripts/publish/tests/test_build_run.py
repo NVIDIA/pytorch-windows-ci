@@ -147,6 +147,22 @@ def test_cells_without_a_build_or_an_artifact_are_left_out() -> None:
     assert [c["label"] for c in result["cells"]] == ["py313"]
 
 
+def cross_jobs(label: str, conclusion: str) -> list[dict]:
+    """With `build-host: cross` the native job is skipped and `cross-build` builds and uploads the cell."""
+    window = {"started_at": BUILD_STARTED, "completed_at": BUILD_COMPLETED}
+    return [{"name": f"woa-{label}-cu134-build / build", "conclusion": "skipped"},
+            {"name": f"woa-{label}-cu134-build / cross-build", "conclusion": conclusion, **window}]
+
+
+def test_a_cross_built_cell_is_eligible() -> None:
+    assert resolve(job_data=cross_jobs("py313", "success"))["cells"] == [cell("py313")]
+
+
+def test_a_failed_cross_build_is_not() -> None:
+    with pytest.raises(br.BuildRunError, match="3.13: its build job did not succeed"):
+        resolve(job_data=cross_jobs("py313", "failure"), python_versions="3.13")
+
+
 def test_python_versions_selects_a_subset() -> None:
     result = resolve(job_data=jobs("py313", "py312"), artifact_data=artifacts("py313", "py312"), python_versions="3.13")
     assert result["cells"] == [cell("py313")]

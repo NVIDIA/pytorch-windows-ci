@@ -27,6 +27,15 @@ name: _woa-build
 #
 # The resolved pytorch commit SHA is recorded into `built_pytorch_sha.txt` and
 # shipped in the wheel artifact so the paired test cell pins the exact source.
+#
+# `build-host: cross` takes the cell off the arm64 pool. `cross-build` builds
+# every wheel on an ephemeral x86 VM that the Job Query Service boots from the
+# WoA cross image (win11_vm_image:woa_xc_*: MSVC x64->ARM64 plus the ARM64 CUDA,
+# cuDNN, ARMPL, CPython and vcpkg codec libraries), and `build` is skipped.
+# torch is cross-compiled; torchaudio + torchvision import torch in setup.py,
+# which an x64 host cannot do with an ARM64 wheel, so they build against a
+# stand-in unpacked from it. `cross-build` uploads the cell's artifact under the
+# same name, so `_woa-test.yml` and publication see no difference.
 
 on:
   workflow_call:
@@ -84,6 +93,27 @@ on:
         type: string
         required: false
         default: ""
+      build-host:
+        description: >
+          Where the wheels are built. `native` builds every wheel on runner-base.
+          `cross` cross-compiles every wheel on an x86 Job Query Service runner
+          (`cross-build`) and skips the runner-base job.
+        type: string
+        required: false
+        default: "native"
+      cross-runner-base:
+        description: "Job Query Service runner label for `cross-build`: the x86 cluster's CPU build pool."
+        type: string
+        required: false
+        default: "rtx-build"
+      cross-cuda-label:
+        description: >
+          CUDA runner label for `cross-build`. The Job Query Service keys its image
+          profile on `<cuda label>-<python label>`, so this must differ from the
+          x86 builds' `cu134` to select the WoA cross image.
+        type: string
+        required: false
+        default: "cu134-woa"
 
       # ---- matrix subset filter (see _rtx-build.yml rationale) ---------------
       python-versions:
@@ -100,8 +130,10 @@ jobs:
     name: build
     # Token-exact match (comma-delimited) so "3.14" does not also match "3.14t".
     if: >
-      inputs.python-versions == '' ||
-      contains(format(',{0},', inputs.python-versions), format(',{0},', inputs.python-version))
+      inputs.build-host != 'cross' && (
+        inputs.python-versions == '' ||
+        contains(format(',{0},', inputs.python-versions), format(',{0},', inputs.python-version))
+      )
     runs-on:
       - ${{ inputs.runner-base }}
     timeout-minutes: 360
@@ -143,6 +175,17 @@ jobs:
       WOA_VENV_DIR: 'C:\ci\woa\scratch\venv'
       PIP_CACHE_DIR: 'C:\ci\woa\scratch\pipcache'
     steps:
+      # A typo would otherwise fall through to a native build.
+      - name: Check build-host
+        shell: bash
+        env:
+          BUILD_HOST: ${{ inputs.build-host }}
+        run: |
+          case "${BUILD_HOST}" in
+            native|cross) echo "build-host: ${BUILD_HOST}" ;;
+            *) echo "::error::build-host must be 'native' or 'cross'; got '${BUILD_HOST}'." >&2; exit 1 ;;
+          esac
+
       # Keep the OOT tooling in oot/ so the parallel pytorch checkout can't
       # trample it, and so the composite actions resolve at ./oot/.github/...
       - name: Checkout OOT tooling repo
@@ -191,7 +234,9 @@ jobs:
         id: diag
         uses: ./oot/.github/actions/start-runner-diagnostics
 
-      - name: Enable git long paths
+      # This and the anchored steps below are reused by `cross-build`.
+      - &git-longpaths
+        name: Enable git long paths
         shell: bash
         run: git config --global core.longpaths true
 
@@ -200,7 +245,8 @@ jobs:
       # prep; this guard also protects direct reusable-workflow callers. A full SHA
       # makes the checkout deterministic and integrity-checked (Git objects are
       # content-addressed) across every build cell.
-      - name: Enforce commit SHA pinning
+      - &sha-pin
+        name: Enforce commit SHA pinning
         shell: bash
         env:
           PYTORCH_REF: ${{ inputs.pytorch-ref }}
@@ -228,7 +274,8 @@ jobs:
       # MAX_PATH mitigation: relocate the deep pytorch tree to the short root
       # PT_ROOT (C:\pt). Same-volume move is an atomic rename; the strict-clean
       # above already emptied C:\pt.
-      - name: Relocate pytorch checkout to a short path
+      - &relocate-pytorch
+        name: Relocate pytorch checkout to a short path
         shell: cmd
         run: |
           move "%GITHUB_WORKSPACE%\pytorch" "%PT_ROOT%"
@@ -238,7 +285,8 @@ jobs:
           )
           echo Relocated pytorch checkout to %PT_ROOT%
 
-      - name: Record built SHA
+      - &record-sha
+        name: Record built SHA
         shell: bash
         run: |
           set -euo pipefail
@@ -246,7 +294,8 @@ jobs:
           echo "$sha" > built_pytorch_sha.txt
           echo "Built from pytorch/pytorch @ $sha"
 
-      - name: Set nightly torch wheel version
+      - &nightly-version
+        name: Set nightly torch wheel version
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -312,7 +361,8 @@ jobs:
             -OutputDir $out -VenvActivate $env:VENV_ACTIVATE
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
-      - name: Stage wheels + sha into artifact dir
+      - &stage-wheels
+        name: Stage wheels + sha into artifact dir
         shell: bash
         run: |
           set -euo pipefail
@@ -334,7 +384,8 @@ jobs:
           cp "${wheels[@]}" built_pytorch_sha.txt artifact/
           ls -la artifact
 
-      - name: Publish wheels + sha artifact
+      - &publish-wheels
+        name: Publish wheels + sha artifact
         if: inputs.wheel-artifact != ''
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -356,7 +407,8 @@ jobs:
       # running, and the torch wheel + artifact are already uploaded. Runs on always() so
       # the outcome is surfaced even if a later always() step misbehaves; a skipped
       # extension (e.g. torch build failed earlier) is not a failure.
-      - name: Reflect extension build status
+      - &extension-status
+        name: Reflect extension build status
         if: always()
         shell: bash
         env:
@@ -412,3 +464,189 @@ jobs:
           pt-root: ${{ env.PT_ROOT }}
           scratch-root: ${{ env.WOA_SCRATCH }}
           extra-paths: ${{ github.workspace }}/artifact
+
+  # ===========================================================================
+  # Cross path (`build-host: cross`). The Job Query Service picks this job up
+  # by its labels, boots a VM from the image profile keyed by
+  # `<cross-cuda-label>-<python-label>` on one of the cluster's CPU build nodes,
+  # and registers it as a single-job runner. The VM is discarded afterwards, so
+  # there is no strict clean, preflight or venv step here: the cross entrypoints
+  # check the image's toolchain manifest and use the image's venv.
+  #
+  # Defined after `build` because it reuses that job's anchored steps.
+  # ===========================================================================
+  cross-build:
+    name: cross-build
+    if: >
+      inputs.build-host == 'cross' && (
+        inputs.python-versions == '' ||
+        contains(format(',{0},', inputs.python-versions), format(',{0},', inputs.python-version))
+      )
+    runs-on:
+      - ${{ inputs.cross-runner-base }}
+      - ${{ inputs.python-label }}
+      - ${{ inputs.cross-cuda-label }}
+    # The Job Query Service deletes the pod 3 h after it starts, VM boot included.
+    timeout-minutes: 150
+    env:
+      BUILD_ENVIRONMENT: ${{ inputs.build-environment }}
+      TORCH_CUDA_ARCH_LIST: ${{ inputs.cuda-arch-list }}
+      # As in `build`.
+      EXT_WIN_CMAKE_CUDA_ARCHITECTURES: "89;103a;120f"
+      EXT_WIN_TORCH_CUDA_ARCH_LIST: ${{ inputs.cuda-arch-list }}
+      TORCHAUDIO_WIN_GIT_REF: ${{ inputs.torchaudio-ref }}
+      TORCHVISION_WIN_GIT_REF: ${{ inputs.torchvision-ref }}
+      PYTHON_VERSION: ${{ inputs.python-version }}
+      PYTHON_LABEL: ${{ inputs.python-label }}
+      CUDA_VERSION: ${{ inputs.cuda-version }}
+      NIGHTLY_DATE: ${{ inputs.nightly-date }}
+      BUILD_TEST: "1"
+      DISTUTILS_USE_SDK: "1"
+      PT_ROOT: 'C:\pt'
+      WOA_SCRATCH: 'C:\ci\woa\scratch'
+      PIP_CACHE_DIR: 'C:\ci\woa\scratch\pipcache'
+      # 22 nvcc jobs peak at about 80 GB committed; the build VMs have 32 vCPUs and 96 GB.
+      MAX_JOBS: "22"
+      # Off by default only because VS 2026's ARM64 compiler crashes on oneDNN
+      # (shared/env/defaults/build-flags.psd1). The cross image's VS 2022 builds it.
+      PYTORCH_WIN_BUILD_USE_MKLDNN: "1"
+    steps:
+      # Three attempts, as in `_rtx-build.yml`: actions/checkout gives up sooner
+      # than the github.com connectivity blips seen from this cluster.
+      - name: Checkout OOT tooling repo
+        id: oot_checkout_1
+        continue-on-error: true
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          path: oot
+          show-progress: false
+          persist-credentials: false
+
+      - name: Wait before OOT checkout retry
+        if: steps.oot_checkout_1.outcome == 'failure'
+        shell: bash
+        run: sleep 60
+
+      - name: Checkout OOT tooling repo (retry 2)
+        id: oot_checkout_2
+        if: steps.oot_checkout_1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          path: oot
+          show-progress: false
+          persist-credentials: false
+
+      - name: Wait before final OOT checkout retry
+        if: steps.oot_checkout_1.outcome == 'failure' && steps.oot_checkout_2.outcome == 'failure'
+        shell: bash
+        run: sleep 120
+
+      - name: Checkout OOT tooling repo (retry 3)
+        if: steps.oot_checkout_1.outcome == 'failure' && steps.oot_checkout_2.outcome == 'failure'
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          path: oot
+          show-progress: false
+          persist-credentials: false
+
+      - name: Start runner diagnostics
+        id: diag
+        uses: ./oot/.github/actions/start-runner-diagnostics
+
+      - *git-longpaths
+      - *sha-pin
+
+      # Submodules come from the retried step below: actions/checkout aborts on
+      # the first submodule error, and pytorch's recursive tree reaches hosts
+      # where one transient connect failure discards an otherwise good clone.
+      - name: Checkout pytorch/pytorch
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          repository: pytorch/pytorch
+          ref: ${{ inputs.pytorch-ref }}
+          submodules: false
+          fetch-depth: 1
+          show-progress: false
+          path: pytorch
+          persist-credentials: false
+
+      - name: Fetch pytorch submodules (retried)
+        shell: bash
+        working-directory: pytorch
+        run: |
+          set -uo pipefail
+          for attempt in 1 2 3; do
+            if git submodule update --init --recursive --depth 1 --jobs 8; then
+              echo "pytorch submodules ready (attempt ${attempt})"
+              exit 0
+            fi
+            delay=$((attempt * 60))
+            echo "::warning::Submodule fetch attempt ${attempt} failed; retrying in ${delay}s."
+            sleep "${delay}"
+          done
+          echo "::error::pytorch submodule fetch failed after 3 attempts." >&2
+          exit 1
+
+      - *relocate-pytorch
+      - *record-sha
+      - *nightly-version
+
+      - name: Cross-compile torch wheel (vanilla + cuda_embed)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $out = Join-Path $env:WOA_SCRATCH "dist"
+          & "$env:GITHUB_WORKSPACE\oot\tools\woa-build\torch-cross-build-flow.ps1" `
+            -PytorchRoot $env:PT_ROOT -OutputDir $out -PythonLabel $env:PYTHON_LABEL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      # Non-blocking, as in `build`: the step ids feed the status gate below.
+      - name: Build torchaudio (extension)
+        id: torchaudio
+        continue-on-error: true
+        shell: pwsh
+        run: &cross-extension-run |
+          $ErrorActionPreference = "Stop"
+          $out = Join-Path $env:WOA_SCRATCH "dist"
+          & "$env:GITHUB_WORKSPACE\oot\tools\woa-build\extension-cross-build-flow.ps1" `
+            -Extension $env:EXTENSION -OutputDir $out -PythonLabel $env:PYTHON_LABEL
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        env:
+          EXTENSION: torchaudio
+
+      - name: Build torchvision (extension)
+        id: torchvision
+        continue-on-error: true
+        shell: pwsh
+        run: *cross-extension-run
+        env:
+          EXTENSION: torchvision
+
+      - *stage-wheels
+      - *publish-wheels
+      - *extension-status
+
+      - name: Stop runner diagnostics
+        if: always()
+        uses: ./oot/.github/actions/stop-runner-diagnostics
+        with:
+          output-dir: ${{ steps.diag.outputs.output-dir }}
+
+      - name: Upload runner diagnostics
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: runner-diagnostics-woa-xc-build-${{ inputs.python-label }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ steps.diag.outputs.output-dir }}/**
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload build logs
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: build-logs-woa-xc-${{ inputs.python-label }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ github.workspace }}/logs/**
+          if-no-files-found: warn
+          retention-days: 14

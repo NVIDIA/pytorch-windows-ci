@@ -117,6 +117,7 @@ jobs:
       torchaudio-ref: ${{ needs.prep.outputs.torchaudio-ref }}
       torchvision-ref: ${{ needs.prep.outputs.torchvision-ref }}
       wheel-artifact: woa-${{ matrix.config.label }}-cu134-${{ github.run_id }}
+      build-host: ${{ vars.WOA_BUILD_HOST || 'native' }}
 
   test:
     name: woa-${{ matrix.config.label }}-cu134-arm64-test

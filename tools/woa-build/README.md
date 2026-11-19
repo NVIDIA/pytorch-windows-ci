@@ -30,23 +30,28 @@ contract, runs the vendored flow in-process, and collects wheels into a flat
 | Entrypoint | Purpose |
 | --- | --- |
 | `torch-build-flow.ps1` | Build torch vanilla + `cuda_embed`; stage the `cuda_embed` wheel (the distributable one). |
+| `torch-cross-build-flow.ps1` | The same torch build cross-compiled on an x64 runner booted from the WoA cross image (`win11_vm_image:woa_xc_*`); retags the wheels `win_arm64` and checks every PE file is ARM64. |
 | `torchaudio/build-pipeline.ps1` | Build torchaudio against the `cuda_embed` torch wheel. |
 | `torchvision/build-pipeline.ps1` | Build torchvision (vcpkg/codecs + delvewheel repair) against `cuda_embed` torch. |
+| `extension-cross-build-flow.ps1` | Build torchaudio or torchvision (`-Extension`) on the same x64 runner, after `torch-cross-build-flow.ps1`, against a stand-in of the ARM64 torch wheel; checks the wheel is tagged `win_arm64` and every PE file is ARM64. |
 | `pytorch-windows-test-shard.ps1` | Run one `run_test.py` shard under a wall-clock watchdog; leave JUnit under `test\test-reports`. |
 | `verify-wheel-signatures.ps1` | Check every native binary in a wheel set is Authenticode-signed and timestamped. |
 | `validate-signed-wheels.ps1` | On WoA hardware: re-verify signatures, then install the signed set in a clean venv and run CUDA. |
 
 Common parameters: `-PytorchRoot`, `-OutputDir`, `-VenvActivate` (build);
 `-PytorchRoot`, `-ShardNumber`, `-NumShards`, `-TestConfig`, `-VenvActivate`
-(test).
+(test). The cross entrypoints take `-PythonLabel` instead of `-VenvActivate`: the image's
+toolchain manifest names that Python's venv.
 
 ## Layout
 
 ```
 torch-build-flow.ps1              # GitHub entrypoint: vanilla + cuda_embed
+torch-cross-build-flow.ps1        # GitHub entrypoint: the same, cross-compiled on an x64 runner
+extension-cross-build-flow.ps1    # GitHub entrypoint: torchaudio / torchvision on that x64 runner
 pytorch-windows-build-flow.ps1    # vendored flow (env-driven; called by the entrypoint)
 pytorch-windows-test-shard.ps1    # GitHub test entrypoint (no UNC install / no publish)
-torch/                            # WheelPipeline, CompilerAndBuildEnv, Common
+torch/                            # WheelPipeline, CompilerAndBuildEnv, Common, CrossCompile
 torchaudio/  torchvision/         # build-pipeline.ps1 (entrypoint) + build-flow.ps1 (vendored) + Build.ps1
 verify-wheel-signatures.ps1       # Authenticode + timestamp check over a wheel set's native files
 validate-signed-wheels.ps1        # WoA gate before publication: re-verify + clean-venv CUDA smoke
@@ -54,7 +59,7 @@ shared/
   env/      # Resolve-CiEnv / Set-CiEnv / Get-CiDefault + defaults/*.psd1 (site config)
   log/      # Write-CiPhase structured phase logging
   workflow/ # Prereqs, Subset, FlowExitCode, LoggedExec
-  build/    # ImportVcvars, ResolveTorchWheel, extension pipeline
+  build/    # ImportVcvars, ResolveTorchWheel, extension pipeline (+ cross mode, torch_build_shim.py)
   test/     # run_test.py shard runner, watchdog + synthetic-failure JUnit
   io/       # long-path-safe delete
   publish/  # Test-PyPiWheelRelease: download released wheels, checksum, install, CUDA smoke

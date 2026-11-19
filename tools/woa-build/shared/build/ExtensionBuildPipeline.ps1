@@ -28,12 +28,17 @@
   All process-env mutations go through Set-CiEnv so secret tracking and audit logging stay
   centralised; all reads go through Resolve-CiEnv with literal -Name arguments so the
   CiEnvManifest drift test can statically discover them.
+
+  With PYTORCH_WIN_EXTENSION_CROSS_PYTHON_ROOT set (an x64 host building for win_arm64, see
+  ExtensionCrossBuild.ps1), step 3 builds a stand-in of the torch wheel instead of installing it,
+  and the wheel from step 7 is checked to be win_arm64 before the post-wheel hook.
 #>
 
 . (Join-Path $PSScriptRoot '..' 'env' 'All.ps1')
 . (Join-Path $PSScriptRoot '..' 'log' 'VariantSuffix.ps1')
 . (Join-Path $PSScriptRoot '..' 'log' 'Phase.ps1')
 . (Join-Path $PSScriptRoot 'ExtensionBuildHelpers.ps1')
+. (Join-Path $PSScriptRoot 'ExtensionCrossBuild.ps1')
 . (Join-Path $PSScriptRoot 'ImportVcvars.ps1')
 . (Join-Path $PSScriptRoot 'ResolveTorchWheel.ps1')
 . (Join-Path $PSScriptRoot 'RepoBuildMetadata.ps1')
@@ -142,9 +147,18 @@ function Initialize-ExtensionBuildEnv {
     Set-CiEnv -Name 'CMAKE_ARGS'                  -Value '' | Out-Null
 
     # MSVC: /Zc:preprocessor for spec-compliant macro expansion; /EHsc for standard C++ EH.
+    $clFlags = '/Zc:preprocessor /EHsc'
+    $crossPythonRoot = Get-ExtensionCrossPythonRoot
+    if (-not [string]::IsNullOrWhiteSpace($crossPythonRoot)) {
+        # setuptools adds the x64 build interpreter's include directory; cl reads CL ahead of its
+        # command line, so the ARM64 CPython headers are found first.
+        $pyInclude = Join-Path $crossPythonRoot 'include'
+        if ($pyInclude -match '\s') { $pyInclude = '"{0}"' -f $pyInclude }
+        $clFlags = "/I$pyInclude $clFlags"
+    }
     Set-CiEnv -Name 'CFLAGS'     -Value '/Zc:preprocessor /EHsc'        | Out-Null
     Set-CiEnv -Name 'CXXFLAGS'   -Value '/Zc:preprocessor /EHsc'        | Out-Null
-    Set-CiEnv -Name 'CL'         -Value '/Zc:preprocessor /EHsc'        | Out-Null
+    Set-CiEnv -Name 'CL'         -Value $clFlags                        | Out-Null
     Set-CiEnv -Name 'NVCC_FLAGS' -Value '-Xcompiler /Zc:preprocessor'   | Out-Null
 }
 
@@ -216,12 +230,21 @@ function Invoke-PytorchExtensionBuild {
     . (Join-Path $workRoot "$VenvName\Scripts\Activate.ps1")
     Write-CiPhase -State 'PASS' -Phase "${phase}_venv" -Component $component
 
+    $crossPythonRoot = Get-ExtensionCrossPythonRoot
+    $isCross = -not [string]::IsNullOrWhiteSpace($crossPythonRoot)
+
     Write-CiPhase -State 'START' -Phase "${phase}_pip_install_torch_cuda_embed" -Component $component
     Invoke-ExtensionPipInstallRetried -What 'pip install --upgrade pip' `
         -PipArgs @('install', '--upgrade', 'pip')
-    Invoke-ExtensionPipInstallRetried -What 'pip install CUDA-embedded torch wheel' `
-        -PipArgs @('install', '--upgrade', $torchWhlCudaEmbed)
-    Write-CiPhase -State 'PASS' -Phase "${phase}_pip_install_torch_cuda_embed" -Component $component
+    if ($isCross) {
+        Write-CiPhase -State 'SKIP' -Phase "${phase}_pip_install_torch_cuda_embed" -Component $component `
+            -Detail 'cross build: a win_arm64 wheel cannot be installed into the x64 build venv'
+    }
+    else {
+        Invoke-ExtensionPipInstallRetried -What 'pip install CUDA-embedded torch wheel' `
+            -PipArgs @('install', '--upgrade', $torchWhlCudaEmbed)
+        Write-CiPhase -State 'PASS' -Phase "${phase}_pip_install_torch_cuda_embed" -Component $component
+    }
 
     # Extension pip wheel runs with --no-build-isolation, so the build backend must already be
     # present in this venv. A fresh 3.12+ venv seeds only pip, and torch pulls setuptools unpinned
@@ -233,6 +256,18 @@ function Invoke-PytorchExtensionBuild {
     Invoke-ExtensionPipInstallRetried -What "pip install -r $baseReqs" `
         -PipArgs @('install', '-r', $baseReqs)
     Write-CiPhase -State 'PASS' -Phase "${phase}_pip_install_build_reqs" -Component $component
+
+    if ($isCross) {
+        $shimDir = Join-Path $workRoot 'torch-shim'
+        Write-CiPhase -State 'START' -Phase "${phase}_torch_build_shim" -Component $component -Detail $shimDir
+        try {
+            Initialize-ExtensionCrossTorchShim -TorchWheelPath $torchWhlCudaEmbed -OutputDir $shimDir -PythonRoot $crossPythonRoot
+        } catch {
+            Write-CiPhase -State 'FAIL' -Phase "${phase}_torch_build_shim" -Component $component -Detail $_.Exception.Message
+            throw
+        }
+        Write-CiPhase -State 'PASS' -Phase "${phase}_torch_build_shim" -Component $component
+    }
 
     # 4. Shallow checkout (pinned SHA when provided) with long-path support; cd into the source.
     $remoteUrl = Get-ExtensionGitRemoteUrl -ExtName $ExtName
@@ -316,6 +351,17 @@ function Invoke-PytorchExtensionBuild {
         throw
     }
     Write-CiPhase -State 'PASS' -Phase "${phase}_pip_wheel_cuda_embed_torch" -Component $component
+
+    if ($isCross) {
+        Write-CiPhase -State 'START' -Phase "${phase}_cross_wheel_tag" -Component $component
+        try {
+            Update-ExtensionCrossWheelTag -WheelDir $wheelOutCudaEmbedDir -PackageName $PackageName
+        } catch {
+            Write-CiPhase -State 'FAIL' -Phase "${phase}_cross_wheel_tag" -Component $component -Detail $_.Exception.Message
+            throw
+        }
+        Write-CiPhase -State 'PASS' -Phase "${phase}_cross_wheel_tag" -Component $component
+    }
 
     # 8. Post-wheel hook (e.g. torchvision delvewheel repair).
     if ($null -ne $PostWheelAction) {

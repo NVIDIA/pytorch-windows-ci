@@ -23,6 +23,11 @@ name: windows-woa-build-test
 # when `vars.WOA_NIGHTLY_PUBLISH` is `dry-run` or `release` - unset, or anything
 # else, publishes nothing. See `docs/woa-wheel-publishing.md`.
 #
+# Where the wheels are built follows `vars.WOA_BUILD_HOST`: `cross` cross-compiles
+# them on an x86 Job Query Service runner (see `_woa-build.yml`); unset or `native`
+# builds them on the arm64 pool, and anything else fails the build. Tests run on
+# the arm64 pool either way.
+#
 # Shape:
 #
 #   prep (resolve ref @ nightly -> upstream main SHA)
@@ -30,6 +35,8 @@ name: windows-woa-build-test
 #   build  matrix( python in 3.11/3.12/3.13/3.14/3.14t ), CTK 13.4
 #       |    each: vanilla -> cuda_embed -> torchaudio -> torchvision -> upload
 #       |    (3.14t is the free-threaded / no-GIL build -> cp314t wheels)
+#       |    `vars.WOA_BUILD_HOST` = `cross` builds all of them on an x86 Job
+#       |    Query Service runner instead of the arm64 runner
 #       |
 #       +-> test  matrix( same python cells, CTK 13.4 )   [needs: build]
 #       |         each cell fans out 4 shards internally
@@ -137,6 +144,7 @@ jobs:
           AUDIO_REF: "main"
           VISION_REF: "main"
           PYTHON_VERSIONS: ""
+          BUILD_HOST: ${{ vars.WOA_BUILD_HOST || 'native' }}
           NUM_SHARDS: "4"
         run: |
           set -euo pipefail
@@ -234,6 +242,7 @@ jobs:
             echo "| torchvision-ref (resolved SHA) | \`${vision_sha}\` |"
             echo "| nightly wheel date | \`${nightly_date}\` |"
             echo "| python-versions (build + test) | \`${PYTHON_VERSIONS:-(all)}\` |"
+            echo "| build host | \`${BUILD_HOST}\` |"
             echo "| test config | \`per-version / cu134\` |"
             echo "| shards | \`${NUM_SHARDS}\` |"
             echo "| HUD reporting | \`${hud_status}\` |"
@@ -293,6 +302,7 @@ jobs:
       # to run_id only) that the re-running test cell can still resolve. The build upload
       # uses overwrite:true so a full "Re-run all jobs" (build re-runs) replaces it cleanly.
       wheel-artifact: woa-${{ matrix.config.label }}-cu134-${{ github.run_id }}
+      build-host: ${{ vars.WOA_BUILD_HOST || 'native' }}
 
   test:
     name: woa-${{ matrix.config.label }}-cu134-arm64-test

@@ -49,7 +49,10 @@ nightly `schedule`; the third is parked:
 - **`windows-woa-build-test.yml`** — WoA (arm64) source build + test, nightly
   at `50 9 * * *` (15:20 IST). It can also sign and publish the wheels it
   built, opt-in through `vars.WOA_NIGHTLY_PUBLISH`; see
-  [WoA wheel signing and publication](woa-wheel-publishing.md).
+  [WoA wheel signing and publication](woa-wheel-publishing.md). Setting
+  `vars.WOA_BUILD_HOST` to `cross` cross-compiles its wheels, and the WoA PR
+  pipeline's, on the x86 cluster instead of the `woa-arm64` pool (see
+  `_woa-build.yml`).
 - **`windows-rtx-wheel-test.yml`** — published-wheel test. Its nightly cron
   (`0 17 * * *` / 22:30 IST) is commented out and its only other trigger is a
   `workflow_call` that nothing calls, so it cannot currently start. Uncomment

@@ -36,7 +36,7 @@ contract, runs the vendored flow in-process, and collects wheels into a flat
 | `extension-cross-build-flow.ps1` | Build torchaudio or torchvision (`-Extension`) on the same x64 runner, after `torch-cross-build-flow.ps1`, against a stand-in of the ARM64 torch wheel; checks the wheel is tagged `win_arm64` and every PE file is ARM64. |
 | `pytorch-windows-test-shard.ps1` | Run one `run_test.py` shard under a wall-clock watchdog; leave JUnit under `test\test-reports`. |
 | `verify-wheel-signatures.ps1` | Check every native binary in a wheel set is Authenticode-signed and timestamped. |
-| `validate-signed-wheels.ps1` | On WoA hardware: re-verify signatures, then install the signed set in a clean venv and run CUDA. |
+| `validate-signed-wheels.ps1` | On WoA hardware: re-verify signatures, then install the signed set in a clean venv and run CUDA and `shared/test/extension_smoke.py`. |
 
 Common parameters: `-PytorchRoot`, `-OutputDir`, `-VenvActivate` (build);
 `-PytorchRoot`, `-ShardNumber`, `-NumShards`, `-TestConfig`, `-VenvActivate`
@@ -54,15 +54,15 @@ pytorch-windows-test-shard.ps1    # GitHub test entrypoint (no UNC install / no 
 torch/                            # WheelPipeline, CompilerAndBuildEnv, Common, CrossCompile
 torchaudio/  torchvision/         # build-pipeline.ps1 (entrypoint) + build-flow.ps1 (vendored) + Build.ps1
 verify-wheel-signatures.ps1       # Authenticode + timestamp check over a wheel set's native files
-validate-signed-wheels.ps1        # WoA gate before publication: re-verify + clean-venv CUDA smoke
+validate-signed-wheels.ps1        # WoA gate before publication: re-verify + clean-venv CUDA and extension smoke
 shared/
   env/      # Resolve-CiEnv / Set-CiEnv / Get-CiDefault + defaults/*.psd1 (site config)
   log/      # Write-CiPhase structured phase logging
   workflow/ # Prereqs, Subset, FlowExitCode, LoggedExec
   build/    # ImportVcvars, ResolveTorchWheel, extension pipeline (+ cross mode, torch_build_shim.py)
-  test/     # run_test.py shard runner, watchdog + synthetic-failure JUnit
+  test/     # run_test.py shard runner, watchdog + synthetic-failure JUnit; extension_smoke.py (torchaudio / torchvision compiled code)
   io/       # long-path-safe delete
-  publish/  # Test-PyPiWheelRelease: download released wheels, checksum, install, CUDA smoke
+  publish/  # Test-PyPiWheelRelease: download released wheels, checksum, install, CUDA and extension smoke
 ```
 
 ## Signing and publication
@@ -71,7 +71,7 @@ See [`docs/woa-wheel-publishing.md`](../../docs/woa-wheel-publishing.md) for the
 what each service needs, and how to turn it on.
 
 Only the steps that need Windows live here: Authenticode verification, and the WoA install +
-CUDA smoke test. The rest is Python under `scripts/publish/` so it is unit-tested on the
+CUDA and extension smoke tests. The rest is Python under `scripts/publish/` so it is unit-tested on the
 Linux lint runner: `wheel_repack.py` (unpack for signing, repack with a regenerated RECORD),
 `github_release.py` (immutable release + per-asset digest check) and `kitmaker.py` (Charon
 Ferry client). Signing itself is `azure/artifact-signing-action` in `_woa-sign.yml`.

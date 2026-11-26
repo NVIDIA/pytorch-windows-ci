@@ -373,15 +373,16 @@ jobs:
             else { Write-Host "::warning::No $ext wheel in artifact (extension build may have failed; non-blocking)" }
           }
 
-          # Smoke-test imports: torch is required (CUDA must be visible); every installed
-          # extension must import too, so a broken wheel fails the shard instead of going green.
+          # Smoke-test: torch is required (CUDA must be visible); every installed extension
+          # must import and run its compiled code too, so a broken wheel fails the shard instead
+          # of going green. An import alone passes a torchvision whose native modules failed to load.
           python -c "import torch; print('torch', torch.__version__, 'cuda', torch.version.cuda); assert torch.cuda.is_available()"
           if ($LASTEXITCODE -ne 0) { throw "import torch smoke test failed with exit $LASTEXITCODE" }
           python "$env:GITHUB_WORKSPACE\oot\scripts\woa-smoke\cuda_wheels_check.py"
           if ($LASTEXITCODE -ne 0) { throw "cuda_wheels_check.py failed with exit $LASTEXITCODE" }
-          foreach ($ext in $installedExts) {
-            python -c "import $ext; print('$ext', $ext.__version__)"
-            if ($LASTEXITCODE -ne 0) { throw "import $ext smoke test failed with exit $LASTEXITCODE" }
+          if ($installedExts) {
+            python "$env:GITHUB_WORKSPACE\oot\tools\woa-build\shared\test\extension_smoke.py" @installedExts
+            if ($LASTEXITCODE -ne 0) { throw "extension smoke test ($($installedExts -join ', ')) failed with exit $LASTEXITCODE" }
           }
 
       # Seed our own test-time stats into pytorch's .additional_ci_files so

@@ -113,6 +113,8 @@ print("pypi-release-smoke-ok", torch.__version__, torchaudio.__version__, torchv
     $cudaWheelsCheck = Join-Path $PSScriptRoot '..\..\..\..\scripts\woa-smoke\cuda_wheels_check.py'
     & $venvPython $cudaWheelsCheck 2>&1 | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'The released torch did not load its CUDA libraries from the nvidia-* wheels.' }
+    & $venvPython (Join-Path $PSScriptRoot '..\test\extension_smoke.py') torchaudio torchvision | Out-Host
+    if ($LASTEXITCODE -ne 0) { throw 'Released torchaudio/torchvision smoke test failed.' }
 
     $report = [pscustomobject][ordered]@{
         index_url = $IndexUrl

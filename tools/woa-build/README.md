@@ -30,7 +30,7 @@ contract, runs the vendored flow in-process, and collects wheels into a flat
 | Entrypoint | Purpose |
 | --- | --- |
 | `torch-build-flow.ps1` | Build torch vanilla + `cuda_embed`; stage the `cuda_embed` wheel (the distributable one). |
-| `torch-cross-build-flow.ps1` | The same torch build cross-compiled on an x64 runner booted from the WoA cross image (`win11_vm_image:woa_xc_*`); retags the wheels `win_arm64` and checks every PE file is ARM64. |
+| `torch-cross-build-flow.ps1` | The same torch build cross-compiled on an x64 runner booted from the WoA cross image (`win11_vm_image:woa_xc_*`); retags both wheels `win_arm64` and checks every PE file in the `cuda_embed` wheel is ARM64. |
 | `torchaudio/build-pipeline.ps1` | Build torchaudio against the `cuda_embed` torch wheel. |
 | `torchvision/build-pipeline.ps1` | Build torchvision (vcpkg/codecs + delvewheel repair) against `cuda_embed` torch. |
 | `extension-cross-build-flow.ps1` | Build torchaudio or torchvision (`-Extension`) on the same x64 runner, after `torch-cross-build-flow.ps1`, against a stand-in of the ARM64 torch wheel; checks the wheel is tagged `win_arm64` and every PE file is ARM64. |

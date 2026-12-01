@@ -15,7 +15,8 @@
   torch-cross-build-flow.ps1 runs the native flow (pytorch-windows-build-flow.ps1) unchanged on top
   of these helpers, which supply only what a cross build adds:
     * Read-WoaCrossToolchain / Get-WoaCrossPythonCell / Assert-WoaCrossToolchain - the manifest,
-      one Python cell, and a fail-fast check that the paths it names exist.
+      one Python cell, and a fail-fast check that the paths it names exist and that its cuDNN is
+      no newer than the torch wheel's cuDNN pin.
     * Invoke-WoaCrossHostTools - SLEEF's mkdisp/mkalias/mkrename and protoc, built for the x64
       host. The main build would otherwise compile them for ARM64 and then fail to run them.
     * Set-WoaCrossBuildEnvironment - PYTORCH_WIN_BUILD_* overrides that point the native flow at
@@ -72,7 +73,8 @@ function Get-WoaCrossPythonCell {
 function Assert-WoaCrossToolchain {
     <#
     .SYNOPSIS
-      Fail fast when a path the cross build depends on is missing from the image.
+      Fail fast when a path the cross build depends on is missing from the image, or when the
+      image's cuDNN is newer than the nvidia-cudnn-cu13 wheel the torch wheel pins.
     #>
     [CmdletBinding()]
     param(
@@ -91,7 +93,7 @@ function Assert-WoaCrossToolchain {
         'CUDA x64 nvcc.exe'                        = (Join-Path $cudaRoot 'bin\nvcc.exe')
         'CUDA ARM64 cudart.lib'                    = (Join-Path $cudaRoot 'lib\arm64\cudart.lib')
         'CUDA ARM64 runtime DLLs'                  = (Join-Path $cudaRoot 'bin\arm64')
-        # Not linked by torch, but staged into the cuda_embed wheel for torchvision's GPU JPEG decode.
+        # Not linked by torch; torchvision's delvewheel repair bundles it for GPU JPEG decode.
         'CUDA ARM64 nvJPEG DLL'                    = (Join-Path $cudaRoot "bin\arm64\nvjpeg64_$cudaMajor.dll")
         'CUPTI ARM64 cupti.lib'                    = (Join-Path $Toolchain.cuda.cuptiLibDir 'cupti.lib')
         'cuDNN cudnn.h'                            = (Join-Path $Toolchain.cudnn.includeDir 'cudnn.h')
@@ -109,6 +111,26 @@ function Assert-WoaCrossToolchain {
         Write-CiPhase -State 'FAIL' -Phase 'cross_toolchain_preflight' -Detail ($missing -join '; ')
         throw "WoA cross toolchain is incomplete: $($missing -join '; ')"
     }
+
+    # torch refuses a runtime cuDNN whose minor is older than the one it was compiled against, and
+    # its runtime cuDNN is the nvidia-cudnn-cu13 wheel it pins, so an image with a newer cuDNN than
+    # the pin builds a wheel that only fails once it is installed.
+    $requirements = [string](Resolve-CiEnv -Name 'PYTORCH_WIN_BUILD_EXTRA_INSTALL_REQUIREMENTS')
+    $pin = [regex]::Match($requirements, 'nvidia[-_.]cudnn[-_.]cu\d+\s*(?:==|>=|~=)\s*(\d+)\.(\d+)[^;|]*')
+    $image = [regex]::Match([string]$Toolchain.cudnn.version, '^(\d+)\.(\d+)')
+    if (-not $pin.Success -or -not $image.Success) {
+        $detail = "cuDNN wheel pin '$($pin.Value)', image cuDNN '$($Toolchain.cudnn.version)'"
+        Write-CiPhase -State 'FAIL' -Phase 'cross_toolchain_preflight' -Detail $detail
+        throw "Cannot compare the image's cuDNN with the nvidia-cudnn-cu13 pin in PYTORCH_WIN_BUILD_EXTRA_INSTALL_REQUIREMENTS ($detail)"
+    }
+    $pinMajor, $pinMinor = [int]$pin.Groups[1].Value, [int]$pin.Groups[2].Value
+    $imageMajor, $imageMinor = [int]$image.Groups[1].Value, [int]$image.Groups[2].Value
+    if ($imageMajor -ne $pinMajor -or $imageMinor -gt $pinMinor) {
+        $detail = "image cuDNN $($Toolchain.cudnn.version), wheel pin $($pin.Value.Trim())"
+        Write-CiPhase -State 'FAIL' -Phase 'cross_toolchain_preflight' -Detail $detail
+        throw "torch built against the image's cuDNN would refuse the cuDNN wheel it pins ($detail); use an image with cuDNN $pinMajor.$pinMinor or move the pin"
+    }
+
     Write-CiPhase -State 'PASS' -Phase 'cross_toolchain_preflight' `
         -Detail ('MSVC {0}, CUDA {1}, cuDNN {2}, Python {3}' -f
             $Toolchain.visualStudio.msvc, $Toolchain.cuda.version, $Toolchain.cudnn.version, $Cell.version)
@@ -263,8 +285,6 @@ function Set-WoaCrossBuildEnvironment {
 
     $cudaRoot = $Toolchain.cuda.root.TrimEnd('\')
     Set-CiEnv -Name 'PYTORCH_WIN_BUILD_CUDA_PATH' -Value $cudaRoot | Out-Null
-    # bin holds the x64 nvcc this host runs; the ARM64 runtime DLLs the wheel embeds are in bin\arm64.
-    Set-CiEnv -Name 'PYTORCH_WIN_BUILD_CUDA_BIN_DIR' -Value (Join-Path $cudaRoot 'bin\arm64') | Out-Null
     # The image unpacks the cuDNN redist as-is (include, lib\arm64, bin\arm64), unlike the native
     # runners' versioned include\<cuda>, lib\<cuda>\arm64 layout.
     Set-CiEnv -Name 'PYTORCH_WIN_BUILD_CUDNN_ROOT' -Value $Toolchain.cudnn.root | Out-Null
@@ -300,6 +320,9 @@ function Set-WoaCrossBuildEnvironment {
     # reads the value it goes on to use from PYTORCH_BLAS_USE_CBLAS_DOT, so the two must agree.
     Set-CiEnv -Name 'BLAS_USE_CBLAS_DOT_EXITCODE' -Value '0' | Out-Null
     Set-CiEnv -Name 'PYTORCH_BLAS_USE_CBLAS_DOT' -Value 'ON' | Out-Null
+    # mimalloc 2.5.4 detects a big-endian target with a try_run of a program that returns the
+    # first byte of the int 1, which is 1 on little-endian ARM64 (MI_BIG_ENDIAN stays off).
+    Set-CiEnv -Name 'MI_BIG_ENDIAN_EXITCODE' -Value '1' | Out-Null
 
     # The CUDA find modules probe lib\x64, lib64 and lib, not the per-arch ARM64 directories.
     Add-EnvPathSegment -Name 'CMAKE_LIBRARY_PATH' -Segment @(
@@ -506,8 +529,8 @@ function Get-WoaCrossPeMachine {
 function Assert-WoaCrossWheelArm64 {
     <#
     .SYNOPSIS
-      Fail unless every .dll/.pyd/.exe in the wheel is an ARM64 image and the runtime DLLs the
-      ARM64 testers need are in torch/lib.
+      Fail unless every .dll/.pyd/.exe in the wheel is an ARM64 image and torch/lib has the
+      DLLs the wheel must carry itself (libuv's uv.dll; CUDA comes from the nvidia-* wheels).
 
     .DESCRIPTION
       An x64 DLL passes every check on an x64 builder and only fails at import on the ARM64 tester
@@ -516,7 +539,7 @@ function Assert-WoaCrossWheelArm64 {
     [CmdletBinding()]
     param(
         [Parameter(Mandatory)][string] $WheelPath,
-        [string[]] $RequiredTorchLib = @('uv.dll', 'cudart64_*.dll', 'cudnn64_*.dll', 'cupti64_*.dll', 'nvjpeg64_*.dll')
+        [string[]] $RequiredTorchLib = @('uv.dll')
     )
 
     Add-Type -AssemblyName System.IO.Compression, System.IO.Compression.FileSystem

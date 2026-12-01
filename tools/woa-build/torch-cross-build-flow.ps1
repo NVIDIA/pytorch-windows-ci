@@ -11,8 +11,9 @@
   cross image (win11_vm_image:woa_xc_*). It reads the image's toolchain manifest, installs the WoA
   build requirements into the image's x64 venv for -PythonLabel, builds the x64 host tools, points
   the PYTORCH_WIN_BUILD_* knobs at the image's ARM64 libraries (torch\CrossCompile.ps1), and then
-  runs the same pytorch-windows-build-flow.ps1 as the native runners. That flow stages the CUDA,
-  cuDNN, CUPTI and libuv (uv.dll) runtime DLLs into the cuda_embed wheel.
+  runs the same pytorch-windows-build-flow.ps1 as the native runners. That flow stages libuv's
+  uv.dll into the cuda_embed wheel and checks that it takes CUDA, cuDNN and CUPTI from the
+  nvidia-* wheels.
 
   Two steps follow that only a cross build needs: the extension modules are renamed from the x64
   host's win_amd64 tag to win_arm64, and every PE file in the wheel is checked to be ARM64, so an

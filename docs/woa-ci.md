@@ -129,6 +129,11 @@ metadata requires `cuda-toolkit`, `nvidia-cudnn-cu13` and `cuda-pathfinder`
 and torch loads each library from those wheels at import. Every test job checks
 that with `scripts/woa-smoke/cuda_wheels_check.py`.
 
+That loader needs a PyTorch commit with pytorch/pytorch#203663 (validated on
+nightly `c15adde`). An older `pytorch-ref` would build a wheel with no CUDA DLLs
+and nothing to load them, so the build fails if the wheel's `torch\__init__.py`
+lacks the cuda-pathfinder loader or the cuDNN preload.
+
 Wheels are versioned to match upstream pytorch nightlies:
 `<base>.dev<yyyyMMdd>+cu<cudaver>` (e.g. `torch-2.10.0.dev20260713+cu134-...whl`),
 where `<base>` comes from pytorch's `version.txt` (trailing `a0` stripped),

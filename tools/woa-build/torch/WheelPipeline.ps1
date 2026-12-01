@@ -216,13 +216,16 @@ function Assert-TorchWheelUsesCudaWheels {
     <#
     .SYNOPSIS
       Fail unless an unpacked torch wheel declares cuda-toolkit, nvidia-cudnn-cu13 and
-      cuda-pathfinder and carries no CUDA, cuDNN or CUPTI DLLs of its own.
+      cuda-pathfinder, carries no CUDA, cuDNN or CUPTI DLLs of its own, and has the
+      torch\__init__.py loader that finds them.
 
     .DESCRIPTION
       torch\__init__.py loads those libraries from the nvidia-* wheels through cuda-pathfinder and
       falls back to torch\lib only when that fails. A wheel without the requirement would import
       with no CUDA runtime on a machine that has no toolkit, and DLLs left in torch\lib would hide
-      a pathfinder failure wherever they happen to work.
+      a pathfinder failure wherever they happen to work. A PyTorch commit older than
+      pytorch/pytorch#203663 has neither the cuda-pathfinder loader nor the cuDNN preload, so its
+      wheel would only fail at test time, after the build.
     #>
     param([Parameter(Mandatory)][string] $WheelRootDir)
     $torchLibDir = Join-Path $WheelRootDir 'torch\lib'
@@ -245,6 +248,18 @@ function Assert-TorchWheelUsesCudaWheels {
         })
     if ($missing.Count -gt 0) {
         throw "torch wheel METADATA has no Requires-Dist on $($missing -join ', '); was PYTORCH_EXTRA_INSTALL_REQUIREMENTS set for the vanilla build? ($metadata)"
+    }
+    # The markers are literal strings from torch\__init__.py, so an upstream rewrite of the loader
+    # fails here until they are updated, rather than letting a wheel through that cannot load CUDA.
+    $initPy = Join-Path $WheelRootDir 'torch\__init__.py'
+    if (-not (Test-Path -LiteralPath $initPy -PathType Leaf)) {
+        throw "Assert-TorchWheelUsesCudaWheels: no torch\__init__.py under $WheelRootDir"
+    }
+    $initText = Get-Content -LiteralPath $initPy -Raw
+    foreach ($marker in 'load_nvidia_dynamic_lib', 'cudnn*.dll') {
+        if (-not $initText.Contains($marker)) {
+            throw "torch\__init__.py has no '$marker': this PyTorch commit predates pytorch/pytorch#203663 (cuda-pathfinder loading and the cuDNN preload). Build nightly c15adde or newer."
+        }
     }
 }
 

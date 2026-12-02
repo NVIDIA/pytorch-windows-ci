@@ -431,6 +431,9 @@ function Update-WoaCrossWheelExtensionTag {
       torch' fails. The entries are renamed in the zip and their RECORD lines rewritten (a rename
       leaves the hash and size unchanged), which avoids recompressing the whole wheel.
 
+      Fails first unless the wheel is tagged win_arm64 in both its filename and every Tag: line of
+      its *.dist-info/WHEEL, since installers read the platform from either.
+
     .PARAMETER RequiredEntry
       Regex for a wheel entry that must exist after the rename. Empty skips the check, for the
       extension wheels, whose stable-ABI modules carry no tag to rename.
@@ -455,6 +458,18 @@ function Update-WoaCrossWheelExtensionTag {
         $records = @($zip.Entries | Where-Object { $_.FullName -match '^[^/]+\.dist-info/RECORD$' })
         if ($records.Count -ne 1) {
             throw "Expected one *.dist-info/RECORD in $WheelPath, found $($records.Count)"
+        }
+        $wheelInfo = @($zip.Entries | Where-Object { $_.FullName -match '^[^/]+\.dist-info/WHEEL$' })
+        if ($wheelInfo.Count -ne 1) {
+            throw "Expected one *.dist-info/WHEEL in $WheelPath, found $($wheelInfo.Count)"
+        }
+        $reader = New-Object System.IO.StreamReader($wheelInfo[0].Open())
+        try { $tags = @(($reader.ReadToEnd() -split "`r?`n") -match '^Tag:' | ForEach-Object { ($_ -replace '^Tag:', '').Trim() }) }
+        finally { $reader.Dispose() }
+        $badTags = @($tags | Where-Object { $_ -notmatch '-win_arm64$' })
+        if ($tags.Count -eq 0 -or $badTags.Count -gt 0) {
+            Write-CiPhase -State 'FAIL' -Phase 'cross_wheel_pyd_retag' -Detail "WHEEL tags: $($tags -join ', ')"
+            throw "Wheel $WheelPath is not tagged win_arm64 in its WHEEL metadata (Tag: $($tags -join ', '))"
         }
         $renames = [ordered]@{}
         foreach ($entry in @($zip.Entries | Where-Object { $_.FullName -match '-win_amd64\.pyd$' })) {

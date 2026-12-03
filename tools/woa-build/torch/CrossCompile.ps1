@@ -15,8 +15,9 @@
   torch-cross-build-flow.ps1 runs the native flow (pytorch-windows-build-flow.ps1) unchanged on top
   of these helpers, which supply only what a cross build adds:
     * Read-WoaCrossToolchain / Get-WoaCrossPythonCell / Assert-WoaCrossToolchain - the manifest,
-      one Python cell, and a fail-fast check that the paths it names exist and that its cuDNN is
-      no newer than the torch wheel's cuDNN pin.
+      one Python cell, and a fail-fast check that the paths it names exist, that its CUDA is the
+      release the torch wheel's cuda-toolkit pin names, and that its cuDNN is no newer than the
+      wheel's cuDNN pin.
     * Invoke-WoaCrossHostTools - SLEEF's mkdisp/mkalias/mkrename and protoc, built for the x64
       host. The main build would otherwise compile them for ARM64 and then fail to run them.
     * Set-WoaCrossBuildEnvironment - PYTORCH_WIN_BUILD_* overrides that point the native flow at
@@ -73,8 +74,9 @@ function Get-WoaCrossPythonCell {
 function Assert-WoaCrossToolchain {
     <#
     .SYNOPSIS
-      Fail fast when a path the cross build depends on is missing from the image, or when the
-      image's cuDNN is newer than the nvidia-cudnn-cu13 wheel the torch wheel pins.
+      Fail fast when a path the cross build depends on is missing from the image, when the
+      image's CUDA is not the release the torch wheel's cuda-toolkit pin names, or when its cuDNN
+      is newer than the nvidia-cudnn-cu13 wheel the torch wheel pins.
     #>
     [CmdletBinding()]
     param(
@@ -112,10 +114,27 @@ function Assert-WoaCrossToolchain {
         throw "WoA cross toolchain is incomplete: $($missing -join '; ')"
     }
 
+    $requirements = [string](Resolve-CiEnv -Name 'PYTORCH_WIN_BUILD_EXTRA_INSTALL_REQUIREMENTS')
+
+    # The torch wheel's CUDA runtime is the cuda-toolkit==<release> wheels it pins, and torch_cpu.dll
+    # imports CUPTI by a file name that changes between releases, so an image with any other CUDA
+    # release than the pin builds a wheel that only fails once it is installed.
+    $ctkPin = [regex]::Match($requirements, 'cuda[-_.]toolkit(?:\[[^\]]*\])?\s*==\s*(\d+\.\d+\.\d+)\s*(?=;|\||$)')
+    $ctkImage = [regex]::Match([string]$Toolchain.cuda.version, '^\d+\.\d+\.\d+$')
+    if (-not $ctkPin.Success -or -not $ctkImage.Success) {
+        $detail = "cuda-toolkit wheel pin '$($ctkPin.Value)', image CUDA '$($Toolchain.cuda.version)'"
+        Write-CiPhase -State 'FAIL' -Phase 'cross_toolchain_preflight' -Detail $detail
+        throw "Cannot compare the image's CUDA with an exact cuda-toolkit==<major.minor.patch> pin in PYTORCH_WIN_BUILD_EXTRA_INSTALL_REQUIREMENTS ($detail)"
+    }
+    if ($ctkImage.Value -ne $ctkPin.Groups[1].Value) {
+        $detail = "image CUDA $($Toolchain.cuda.version), wheel pin cuda-toolkit==$($ctkPin.Groups[1].Value)"
+        Write-CiPhase -State 'FAIL' -Phase 'cross_toolchain_preflight' -Detail $detail
+        throw "torch built against the image's CUDA would not load the CUDA wheels it pins ($detail); use an image with CUDA $($ctkPin.Groups[1].Value) or move the pin"
+    }
+
     # torch refuses a runtime cuDNN whose minor is older than the one it was compiled against, and
     # its runtime cuDNN is the nvidia-cudnn-cu13 wheel it pins, so an image with a newer cuDNN than
     # the pin builds a wheel that only fails once it is installed.
-    $requirements = [string](Resolve-CiEnv -Name 'PYTORCH_WIN_BUILD_EXTRA_INSTALL_REQUIREMENTS')
     $pin = [regex]::Match($requirements, 'nvidia[-_.]cudnn[-_.]cu\d+\s*(?:==|>=|~=)\s*(\d+)\.(\d+)[^;|]*')
     $image = [regex]::Match([string]$Toolchain.cudnn.version, '^(\d+)\.(\d+)')
     if (-not $pin.Success -or -not $image.Success) {

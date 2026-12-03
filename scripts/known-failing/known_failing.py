@@ -75,6 +75,30 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
             "TestFakeTensorOperatorInvariantsDeviceCUDA::test_module_to",
         ),
     ),
+    "test_matmul_cuda": (
+        Entry(
+            reason=(
+                "sm121: with reduced-precision reduction allowed, cuBLAS sums split-K partials in bf16/fp16 at "
+                "K=10000, past the test's 2e-3 tolerance; the GPU matches the CPU reference with it disallowed"
+            ),
+            jobs=("woa",),
+            tests=("TestMatmulCudaCUDA::test_cublas_addmm_reduced_precision_size_10000",),
+        ),
+        Entry(
+            reason=(
+                "sm120 with cuBLAS 13.4 (the cu132 wheel's): the bf16 size-10000 addmm cases, baddbmm "
+                "1_10000_10000_10000 fp16 and 2_1000_1000_1000 fp16 exceed the tolerance; they pass with cuBLAS 13.8 "
+                "and on sm89. Prefixes because --validate drops at most 3 name parts. Drop if the cu132 cell passes"
+            ),
+            jobs=("x86",),
+            cuda=("cu132",),
+            tests=(
+                "TestMatmulCudaCUDA::test_cublas_addmm_reduced_precision_size_10000",
+                "TestMatmulCudaCUDA::test_cublas_baddbmm_large_input_1_10000",
+                "TestMatmulCudaCUDA::test_cublas_baddbmm_large_input_2_1000_1000",
+            ),
+        ),
+    ),
     "test_cuda": (
         Entry(
             reason="Currently failing, debug required",

@@ -30,8 +30,9 @@ Note [Per-cell build success, not run success]
     would block nearly every publication on an unrelated flaky test, and the
     nightly's own publication, which runs alongside its tests, could never see
     a concluded run at all. So each
-    cell is judged on its own build job: `woa-<label>-cu134-build / build` must
-    have concluded `success`, and its wheel artifact must still exist.
+    cell is judged on its own build job: `woa-<label>-cu134-build / build`, or
+    `/ cross-build` for a `build-host: cross` run, must have concluded
+    `success`, and its wheel artifact must still exist.
 
 Note [Asking for a cell that cannot be published is an error]
     With `--python-versions`, every requested version must be publishable. A
@@ -76,7 +77,7 @@ BUILD_WORKFLOW = ".github/workflows/windows-woa-build-test.yml"
 TRUSTED_EVENTS = ("schedule", "workflow_dispatch")
 _LABEL = re.compile(r"^py3(\d+)(t?)$")
 _ARTIFACT = re.compile(r"^woa-(py3\d+t?)-cu134-(\d+)$")
-_BUILD_JOB = re.compile(r"^woa-(py3\d+t?)-cu134-build / build$")
+_BUILD_JOB = re.compile(r"^woa-(py3\d+t?)-cu134-build / (?:cross-)?build$")
 _DIGEST = re.compile(r"^sha256:([0-9a-f]{64})$")
 
 Runner = Callable[..., subprocess.CompletedProcess]

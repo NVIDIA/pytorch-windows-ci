@@ -672,8 +672,9 @@ jobs:
 
       # Exclude KNOWN_FAILING tests (scripts/known-failing/known_failing.py).
       # win-test.sh takes no extra args, so splice `--exclude` into the .bat that
-      # runs run_test.py. Fails if upstream changes that command line, or if an
-      # entry names no test file, or a test its file lacks.
+      # runs run_test.py. Fails if upstream changes that command line, or if a
+      # whole-file entry names no test file; a per-test entry the checkout lacks
+      # only warns.
       - name: Apply known-failing excludes
         shell: bash
         working-directory: ${{ env.PT_ROOT }}

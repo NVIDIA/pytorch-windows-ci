@@ -3,8 +3,11 @@
 
 One list for every OOT Windows job; ``--job`` picks the entries that apply, and
 ``--cuda`` narrows further to one CUDA variant for tests that only fail on some.
-``--validate <pytorch-root>`` fails on a name with no ``test/<name>.py``, because
-``run_test.py`` rejects an unknown name (``choices=TESTS``) and aborts the shard.
+``--validate <pytorch-root>`` fails on a whole-file entry with no ``test/<name>.py``,
+because ``run_test.py`` rejects an unknown name (``choices=TESTS``) and aborts the
+shard. A per-test entry whose file or test the checkout lacks only warns: its
+``--deselect`` matches nothing, and a pinned or PR-head checkout can predate an entry
+added for a newer test.
 Prints nothing when no entry applies. Exits 2 on a malformed list or entry.
 """
 from __future__ import annotations
@@ -313,7 +316,8 @@ def main(argv: list[str] | None = None, entries: dict = KNOWN_FAILING) -> int:
         "--validate",
         metavar="PYTORCH_ROOT",
         type=Path,
-        help="fail if an entry has no test/<name>.py in this checkout",
+        help="fail if a whole-file entry has no test/<name>.py in this checkout; warn on "
+        "a per-test entry whose file or test it lacks",
     )
     ap.add_argument(
         "--deselect-args",
@@ -328,10 +332,8 @@ def main(argv: list[str] | None = None, entries: dict = KNOWN_FAILING) -> int:
         print(f"known_failing: {e}", file=sys.stderr)
         return 2
     if args.validate is not None:
-        bad = missing_from(
-            args.validate,
-            sorted({n for n, e in _flat(entries) if applies(e, args.job, args.cuda)}),
-        )
+        cell = [(n, e) for n, e in _flat(entries) if applies(e, args.job, args.cuda)]
+        bad = missing_from(args.validate, sorted({n for n, e in cell if not e.tests}))
         if bad:
             print(
                 "known_failing: not in this PyTorch checkout (stale or misspelled?): "
@@ -339,14 +341,15 @@ def main(argv: list[str] | None = None, entries: dict = KNOWN_FAILING) -> int:
                 file=sys.stderr,
             )
             return 2
-        bad = missing_tests(args.validate, args.job, entries, args.cuda)
-        if bad:
+        # stdout carries the --exclude args, so the annotation goes to stderr.
+        lacking = missing_from(args.validate, sorted({n for n, e in cell if e.tests}))
+        lacking += missing_tests(args.validate, args.job, entries, args.cuda)
+        if lacking:
             print(
-                "known_failing: test not found in its file (stale or misspelled?): "
-                + ", ".join(bad),
+                "::warning title=known-failing::per-test entries this PyTorch checkout "
+                "lacks (stale, misspelled, or newer than the checkout): " + ", ".join(lacking),
                 file=sys.stderr,
             )
-            return 2
     if args.deselect_args:
         print(" ".join(deselect_args_for(args.job, entries, args.cuda)))
         return 0

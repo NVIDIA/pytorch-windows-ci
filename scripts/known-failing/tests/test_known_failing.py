@@ -119,16 +119,28 @@ def test_rejects_malformed_test_keys(bad):
         kf.names_for("woa", {"f": _e(tests=(bad,))})
 
 
-def test_validate_flags_a_test_its_file_lacks(tmp_path, capsys):
+def test_validate_warns_on_a_test_its_file_lacks(tmp_path, capsys):
     root = _checkout(tmp_path, "whole", "partial")
     f = tmp_path / "pt" / "test" / "partial.py"
     f.write_text(
         "class TestTorch:" + chr(10) + "    def test_qengine(self): ..." + chr(10) + "class TestOtherCPU: ..." + chr(10)
     )
     assert _run(_PER_TEST, "woa", "--validate", root) == 0
+    assert capsys.readouterr().err == ""
     f.write_text("class TestOther:" + chr(10) + "    pass" + chr(10))
-    assert _run(_PER_TEST, "woa", "--validate", root) == 2
-    assert "TestTorch::test_qengine" in capsys.readouterr().err
+    assert _run(_PER_TEST, "woa", "--validate", root) == 0
+    out, err = capsys.readouterr()
+    assert out.strip() == "--exclude whole"
+    assert err.startswith("::warning title=known-failing::") and "TestTorch::test_qengine" in err
+
+
+def test_validate_warns_on_a_per_test_file_missing_from_checkout(tmp_path, capsys):
+    """A checkout older than an entry lacks its file; the entry's deselects match nothing."""
+    root = _checkout(tmp_path, "whole")
+    assert _run(_PER_TEST, "woa", "--validate", root) == 0
+    out, err = capsys.readouterr()
+    assert out.strip() == "--exclude whole"
+    assert err.startswith("::warning title=known-failing::") and "partial" in err
 
 
 def test_deselect_args_really_skip_tests_in_pytest(tmp_path):

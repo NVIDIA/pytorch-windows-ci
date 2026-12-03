@@ -15,7 +15,8 @@
 
 .NOTES
   Grep job logs for `phase=torchvision_`. Long paths: EXTENSION_WIN_WORK_PARENT; git clone uses
-  core.longpaths=true. TORCHVISION_WIN_DELVEWHEEL_EXCLUDE overrides default excludes.
+  core.longpaths=true. TORCHVISION_WIN_DELVEWHEEL_EXCLUDE overrides default excludes;
+  TORCHVISION_WIN_DELVEWHEEL_ADD_PATH adds ';'-separated delvewheel search directories.
 #>
 
 . (Join-Path $PSScriptRoot '..\shared\build\ExtensionBuildPipeline.ps1')
@@ -73,6 +74,7 @@ function Invoke-TorchvisionDelvewheelRepair {
     $addParts = @()
     if (-not [string]::IsNullOrWhiteSpace($vcpkgBin))       { $addParts += $vcpkgBin }
     if (-not [string]::IsNullOrWhiteSpace($visionBuildPkg)) { $addParts += $visionBuildPkg }
+    $addParts += @((Resolve-CiEnv -Name 'TORCHVISION_WIN_DELVEWHEEL_ADD_PATH') -split ';')
     $addPath = ($addParts | Where-Object { $_ -and (Test-Path -LiteralPath $_) }) -join ';'
 
     if ([string]::IsNullOrWhiteSpace($addPath)) {

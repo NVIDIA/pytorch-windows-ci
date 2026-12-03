@@ -14,7 +14,8 @@
 
     1. Re-verify every native file's Authenticode signature and timestamp
        (verify-wheel-signatures.ps1), against the artifact as downloaded here.
-    2. Install the three signed wheels into a brand-new venv and run a CUDA smoke test.
+    2. Install the three signed wheels into a brand-new venv and run a CUDA smoke test,
+       then shared/test/extension_smoke.py over torchaudio and torchvision.
 
   The report records the SHA-256 of each wheel it validated, so a wheel swapped after this
   step no longer matches and cannot be published.
@@ -81,6 +82,15 @@ print(json.dumps({"torch": torch.__version__, "torchaudio": torchaudio.__version
         $output = @(& $smokePython -c $smoke)
         if ($LASTEXITCODE -ne 0) { throw 'the signed-wheel CUDA smoke test failed' }
         $smokeDetail = $output[-1] | ConvertFrom-Json
+
+        $extensionReport = Join-Path $work 'extension-smoke.json'
+        & $smokePython (Join-Path $PSScriptRoot 'shared\test\extension_smoke.py') --report $extensionReport torchaudio torchvision | Out-Host
+        $extensionExit = $LASTEXITCODE
+        if (Test-Path -LiteralPath $extensionReport -PathType Leaf) {
+            $checks = (Get-Content -LiteralPath $extensionReport -Raw | ConvertFrom-Json).checks
+            $smokeDetail | Add-Member -NotePropertyName extensions -NotePropertyValue $checks
+        }
+        if ($extensionExit -ne 0) { throw 'the signed-wheel extension smoke test failed' }
         $smokeStatus = 'passed'
     }
 }

@@ -110,6 +110,14 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
             ),
             tests=("TestCuda::test_graph_cudnn_dropout",),
         ),
+        Entry(
+            reason=(
+                "passes, then hangs at exit on Windows: ~CachingHostAllocatorImpl waits for the pinned-memory "
+                "background thread that ExitProcess already killed, so the shard hits its watchdog. "
+                "Issue pytorch/pytorch#207696, fix pytorch/pytorch#207698"
+            ),
+            tests=("TestHostMemPool::test_pending_copy_delays_reuse",),
+        ),
     ),
     "higher_order_ops/test_invoke_subgraph": Entry(
         reason="needs triton-windows",

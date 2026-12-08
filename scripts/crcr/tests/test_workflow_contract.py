@@ -221,6 +221,31 @@ def test_woa_group_regex_keeps_py314_and_py314t_apart():
     assert seen == {"py314", "py314t"}
 
 
+def test_woa_build_host_is_checked_hosted_before_either_build():
+    """A mistyped `vars.WOA_BUILD_HOST` must not reach a self-hosted runner."""
+    wf = load("_woa-build.yml")
+    assert wf["jobs"]["check-build-host"]["runs-on"] == "ubuntu-latest"
+    for job in ("build", "cross-build"):
+        assert wf["jobs"][job]["needs"] == "check-build-host", job
+
+
+def test_woa_build_host_check_is_skipped_with_its_cell():
+    """`success` outranks `skipped` when a cell's jobs are reduced to one conclusion.
+
+    So a check that ran for a cell the subset filter removed would turn that
+    cell's skipped HUD build row green. It must carry the build jobs' filter.
+    """
+    wf = load("_woa-build.yml")
+
+    def squash(text: str) -> str:
+        return " ".join(str(text).split())
+
+    subset = squash(wf["jobs"]["check-build-host"]["if"])
+    assert "inputs.python-versions" in subset
+    for job in ("build", "cross-build"):
+        assert subset in squash(wf["jobs"][job]["if"]), job
+
+
 # --------------------------------------------------------------------------
 # RTX: one row per cell, so each pattern must be scoped to its own cell.
 # --------------------------------------------------------------------------

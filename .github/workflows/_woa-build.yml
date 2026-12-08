@@ -126,8 +126,31 @@ permissions:
   contents: read
 
 jobs:
+  # `build-host` comes from a repository variable, so a typo has to fail on a
+  # hosted runner, before either build job takes a self-hosted one. The subset
+  # condition matches the build jobs': a filtered-out cell must stay all
+  # skipped, or its HUD build row would read `success`.
+  check-build-host:
+    name: check-build-host
+    if: >
+      inputs.python-versions == '' ||
+      contains(format(',{0},', inputs.python-versions), format(',{0},', inputs.python-version))
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check build-host
+        shell: bash
+        env:
+          BUILD_HOST: ${{ inputs.build-host }}
+        run: |
+          case "${BUILD_HOST}" in
+            native|cross) echo "build-host: ${BUILD_HOST}" ;;
+            *) echo "::error::build-host must be 'native' or 'cross'; got '${BUILD_HOST}'." >&2; exit 1 ;;
+          esac
+
   build:
     name: build
+    needs: check-build-host
     # Token-exact match (comma-delimited) so "3.14" does not also match "3.14t".
     if: >
       inputs.build-host != 'cross' && (
@@ -175,17 +198,6 @@ jobs:
       WOA_VENV_DIR: 'C:\ci\woa\scratch\venv'
       PIP_CACHE_DIR: 'C:\ci\woa\scratch\pipcache'
     steps:
-      # A typo would otherwise fall through to a native build.
-      - name: Check build-host
-        shell: bash
-        env:
-          BUILD_HOST: ${{ inputs.build-host }}
-        run: |
-          case "${BUILD_HOST}" in
-            native|cross) echo "build-host: ${BUILD_HOST}" ;;
-            *) echo "::error::build-host must be 'native' or 'cross'; got '${BUILD_HOST}'." >&2; exit 1 ;;
-          esac
-
       # Keep the OOT tooling in oot/ so the parallel pytorch checkout can't
       # trample it, and so the composite actions resolve at ./oot/.github/...
       - name: Checkout OOT tooling repo
@@ -199,6 +211,7 @@ jobs:
 
       # Persistent shared runner -> scrub any leftover job state BEFORE work.
       - name: Strict clean (pre)
+        id: preclean
         uses: ./oot/.github/actions/woa-strict-clean
         with:
           phase: pre
@@ -444,9 +457,11 @@ jobs:
       # marker) that the flow writes under $CI_PROJECT_DIR/logs (== workspace/logs). These
       # are the same lines now streamed live to the job log via Invoke-CmdLogged|Out-Host,
       # but a durable artifact lets you download them post-run for triage even if the job
-      # log is truncated or the runner rebooted mid-build. Runs on success AND failure.
+      # log is truncated or the runner rebooted mid-build. Runs on success AND failure,
+      # but only once the pre-clean has removed an earlier job's logs/ from this
+      # persistent runner, so a job that failed before it uploads nothing stale.
       - name: Upload build logs
-        if: always()
+        if: always() && steps.preclean.outcome == 'success'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: build-logs-woa-${{ inputs.python-label }}-${{ github.run_id }}-${{ github.run_attempt }}
@@ -477,6 +492,7 @@ jobs:
   # ===========================================================================
   cross-build:
     name: cross-build
+    needs: check-build-host
     if: >
       inputs.build-host == 'cross' && (
         inputs.python-versions == '' ||

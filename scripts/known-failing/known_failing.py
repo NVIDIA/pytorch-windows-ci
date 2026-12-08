@@ -160,8 +160,8 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
     ),
     "test_serialization": Entry(
         reason=(
-            "4gb_file: MemoryError at ~12 GB peak; the two zoneinfo tests: no IANA time zone data "
-            "('No time zone found with key UTC', tzdata not installed)"
+            "4gb_file: MemoryError at ~12 GB peak; the two zoneinfo tests: needs tzdata, a dependency "
+            "the WoA test venv doesn't install ('No time zone found with key UTC')"
         ),
         jobs=("woa",),
         tests=(
@@ -172,7 +172,7 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
     ),
     "test_cpp_extensions_jit": Entry(
         reason=(
-            "cudnn_extension: cudnn.h not found (no cuDNN headers on the runner); "
+            "cudnn_extension: needs the cuDNN headers, a dependency (cudnn.h not found); "
             "cuda_archflags: built for sm_120 where sm_121 is expected; debug required"
         ),
         jobs=("woa",),

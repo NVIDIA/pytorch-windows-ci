@@ -259,7 +259,11 @@ jobs:
       pytorch-ref: ${{ needs.prep.outputs.pytorch-ref }}
       # Must match the `wheel-artifact:` value passed to the paired test
       # call below so the test job picks up exactly this build's wheel.
-      wheel-artifact: ${{ matrix.config.build_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # No run_attempt in the name: "Re-run failed jobs" bumps run_attempt but does NOT
+      # re-run this already-succeeded build, so the wheel must keep a stable name (scoped
+      # to run_id only) that the re-running test cell can still resolve. The build upload
+      # uses overwrite:true so a full "Re-run all jobs" (build re-runs) replaces it cleanly.
+      wheel-artifact: ${{ matrix.config.build_name }}-${{ github.run_id }}
       # Forward the caller's subset filters; the reusable workflow's
       # job-level `if:` evaluates them. Empty string = no filter.
       python-versions: ${{ inputs.python-versions }}
@@ -286,7 +290,9 @@ jobs:
       arch-name: ${{ matrix.arch.name }}
       build-environment: win-rtx-${{ matrix.arch.name }}
       test-config: "default"
-      wheel-artifact: ${{ matrix.config.build_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # Stable across attempts (no run_attempt) so a test-only re-run still downloads the
+      # wheel the build produced on the original attempt.
+      wheel-artifact: ${{ matrix.config.build_name }}-${{ github.run_id }}
       # Forward the caller's subset filters; the reusable workflow's
       # job-level `if:` evaluates them. Empty string = no filter.
       python-versions: ${{ inputs.python-versions }}

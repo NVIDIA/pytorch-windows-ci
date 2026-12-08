@@ -289,6 +289,9 @@ jobs:
           path: artifact
           if-no-files-found: error
           retention-days: 14
+          # overwrite lets a full "Re-run all jobs" (which re-runs this build) replace
+          # the prior attempt's artifact instead of failing with a 409 name collision.
+          overwrite: true
 
       - name: Stop runner diagnostics
         if: always()

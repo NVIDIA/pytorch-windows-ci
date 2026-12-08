@@ -135,10 +135,16 @@ class CellResults:
 
 
 def find_shard_dirs(shards_root: Path) -> dict[str, Path]:
-    """Map each immediate subdirectory of ``shards_root`` to its reports tree."""
+    """Map each shard's newest-attempt subdirectory of ``shards_root`` to its reports tree.
+
+    The download pattern spans every attempt of the run, so a shard re-run by
+    "Re-run failed jobs" arrives once per attempt; only its newest one counts.
+    """
     if not shards_root.is_dir():
         return {}
-    return {p.name: p for p in sorted(shards_root.iterdir()) if p.is_dir()}
+    return parse_failures.latest_attempts(
+        {p.name: p for p in sorted(shards_root.iterdir()) if p.is_dir()}
+    )
 
 
 def collect_cell(

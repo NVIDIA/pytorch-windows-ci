@@ -945,6 +945,39 @@ def test_main_shards_root_renders_aggregate(tmp_path):
     assert "1, 2" in content
 
 
+def test_latest_attempts_keeps_each_artifacts_newest_attempt():
+    dirs = {
+        name: Path(name)
+        for name in (
+            "test-reports-cellA-shard1-9-1",
+            "test-reports-cellA-shard1-9-3",
+            "test-reports-cellA-shard1-9-2",
+            "test-reports-cellA-shard2-9-1",
+            "test-reports-cellB-shard1-9-2",
+            "no-attempt-suffix",
+        )
+    }
+
+    assert sorted(pf.latest_attempts(dirs)) == [
+        "no-attempt-suffix",
+        "test-reports-cellA-shard1-9-3",
+        "test-reports-cellA-shard2-9-1",
+        "test-reports-cellB-shard1-9-2",
+    ]
+
+
+def test_main_shards_root_reads_only_the_newest_attempt(tmp_path):
+    # Attempt 1 failed; the re-run (attempt 2) of the same shard passed.
+    root = tmp_path / "all-reports"
+    _shard(root, "test-reports-shard1-9-1", {"r.xml": FAILING_REPORT})
+    _shard(root, "test-reports-shard1-9-2", {"r.xml": PASSING_REPORT})
+    out_file = tmp_path / "summary.md"
+
+    pf.main(["--shards-root", str(root), "--title", "Aggregate", "--output", str(out_file)])
+
+    assert "test_fail" not in out_file.read_text(encoding="utf-8")
+
+
 def test_main_requires_exactly_one_source(tmp_path):
     # Neither source -> error.
     with pytest.raises(SystemExit):

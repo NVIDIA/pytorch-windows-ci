@@ -148,25 +148,24 @@ later still finds its commit, and `resolve_nightly_commits.py` raises rather
 than falling back to the oldest commit it happens to hold if the window falls
 short.
 
-The *evidence* a re-run reads stays scoped to its own attempt — the Jobs API
-query and the artifact pattern both pin `run_attempt` — so a fresh attempt
-recomputes its conclusion from its own results and never mixes in the previous
-attempt's.
+The *evidence* a re-run reads is each shard's latest attempt. The Jobs API
+query reads `/attempts/<n>/jobs`, which lists every job of the run: the ones
+this attempt re-ran, and the ones it carried over from an earlier attempt with
+their earlier conclusion. The artifact pattern matches every attempt, and
+`build_test_results.py` keeps only the newest attempt of each shard's reports
+(`parse_failures.latest_attempts`).
 
-### Repair with "Re-run all jobs", not "Re-run failed jobs"
+### Either re-run repairs a row
 
-Attempt-scoped evidence is what makes a full re-run clean, and it is also what
-makes a *partial* re-run wrong. "Re-run failed jobs" bumps `run_attempt` for
-the whole run but re-executes only a subset, so shards that already passed keep
-artifacts named for attempt 1 while the reporting job's pattern pins attempt 2.
-Those shards read as missing, the shortfall check fires, and a cell that is
-genuinely fine reports `failure`. The Jobs API side behaves the same way: if
-`/attempts/<n>/jobs` omits carried-over jobs, `resolve_cell_conclusion.py`
-raises for every untouched cell.
+"Re-run all jobs" re-runs every shard, so each one's newest reports are from
+the new attempt, and failures it fixed don't come back. "Re-run failed jobs"
+re-runs only a subset. The shards it re-ran read from the new attempt, and the
+rest keep their attempt-1 reports, which are still the newest they have. Each
+shard is counted once either way, so the shortfall check sees the full cell.
 
-Widening the artifact pattern to ignore the attempt is not the fix — a full
-re-run would then match both attempts' uploads for the same shard and resurrect
-failures that have since been fixed. Use "Re-run all jobs".
+A re-run shard that dies before uploading leaves its earlier attempt's reports
+as its newest. The cell still reports `failure`, because its job conclusion
+comes from the current attempt and the two signals are ANDed.
 
 ## Which runs report
 
@@ -184,9 +183,9 @@ Every scheduled run therefore reports, and there is nothing to opt out of. PR
 runs never do. `upstream-pull.yml` calls the RTX orchestrator with an explicit
 head SHA, and a called workflow sees its caller's event, `repository_dispatch`,
 so it fails both conditions. For WoA it calls `_woa-pr-build-test.yml` instead,
-which has no reporting jobs at all. To re-file a nightly row, use **Re-run all jobs** on the
-original run: a re-run keeps the `schedule` event and re-resolves the same SHA
-(see below).
+which has no reporting jobs at all. To re-file a nightly row, re-run the
+original run (all jobs or failed jobs): a re-run keeps the `schedule` event and
+re-resolves the same SHA (see above).
 
 ## Job shape
 

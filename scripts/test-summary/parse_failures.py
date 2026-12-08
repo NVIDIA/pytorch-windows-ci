@@ -696,6 +696,33 @@ _SHARD_TOKEN = re.compile(r"shard[-_]?(\d+)", re.IGNORECASE)
 _CELL_SHARD = re.compile(
     r"^(?:test-reports-)?(?P<cell>.*?)-?shard[-_]?(?P<shard>\d+)", re.IGNORECASE
 )
+# The trailing ``-<run>-<attempt>`` of an artifact/dir name.
+_RUN_ATTEMPT = re.compile(r"^(?P<base>.+-\d+)-(?P<attempt>\d+)$")
+
+
+def latest_attempts(shard_dirs: dict[str, Path]) -> dict[str, Path]:
+    """Drop every directory a later run attempt of the same artifact supersedes.
+
+    Reports are uploaded once per attempt, so after "Re-run failed jobs" a
+    shard that was not re-run has only its attempt-1 reports, while a re-run
+    shard has one tree per attempt. Keeping each artifact's newest attempt
+    reads every shard exactly once, from the last attempt that ran it, and
+    never lets an earlier attempt's failures outlive the re-run that fixed
+    them. Names without a ``-<run>-<attempt>`` suffix are kept as they are.
+    """
+    newest: dict[str, tuple[int, str]] = {}
+    kept: dict[str, Path] = {}
+    for name, path in shard_dirs.items():
+        match = _RUN_ATTEMPT.match(name)
+        if match is None:
+            kept[name] = path
+            continue
+        base, attempt = match.group("base"), int(match.group("attempt"))
+        if base not in newest or attempt > newest[base][0]:
+            newest[base] = (attempt, name)
+    for _, name in newest.values():
+        kept[name] = shard_dirs[name]
+    return dict(sorted(kept.items()))
 
 
 def _shard_label(name: str) -> str:
@@ -1009,7 +1036,9 @@ def main(argv: list[str] | None = None) -> int:
                 f"Shards root `{root}` does not exist.\n"
             )
         else:
-            shard_dirs = {p.name: p for p in sorted(root.iterdir()) if p.is_dir()}
+            shard_dirs = latest_attempts(
+                {p.name: p for p in sorted(root.iterdir()) if p.is_dir()}
+            )
             cells = aggregate_by_cell(shard_dirs, parse_logs=not args.no_logs)
             overall = combine_cells(cells) if len(cells) > 1 else None
             markdown = render_aggregate_by_cell(

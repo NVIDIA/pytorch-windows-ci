@@ -360,7 +360,9 @@ function Set-WoaCrossBuildEnvironment {
     # CMAKE_ARGS is split with shlex by the build backend, hence forward slashes and quoted values.
     # NATIVE_BUILD_DIR, CAFFE2_CUSTOM_PROTOC_EXECUTABLE and CUDA_TOOLKIT_ROOT_DIR are cache
     # variables, so they only work as -D. FindCUDA skips its own CUDA_TOOLKIT_ROOT_DIR search when
-    # cross-compiling, and its fallback only knows Linux target triplets.
+    # cross-compiling, and its fallback only knows Linux target triplets. FindCUDNN.cmake searches
+    # the cuDNN root's lib/x64 before CUDNN_LIB_DIR, so it would take an x64 cudnn.lib there over
+    # the ARM64 one; a preset CUDNN_LIBRARY_PATH skips that search.
     $toCMake = { param([string] $Path) $Path.TrimEnd('\') -replace '\\', '/' }
     $pyCMake = & $toCMake $pyRoot
     $crossArgs = @(
@@ -373,6 +375,7 @@ function Set-WoaCrossBuildEnvironment {
         ("-DNATIVE_BUILD_DIR='{0}'" -f (& $toCMake $HostTools.SleefNativeDir))
         ("-DCAFFE2_CUSTOM_PROTOC_EXECUTABLE='{0}'" -f (& $toCMake $HostTools.ProtocExe))
         ("-DCUDA_TOOLKIT_ROOT_DIR='{0}'" -f (& $toCMake $cudaRoot))
+        ("-DCUDNN_LIBRARY_PATH='{0}/cudnn.lib'" -f (& $toCMake $Toolchain.cudnn.libDir))
     )
     $cmakeArgs = Resolve-CiEnv -Name 'PYTORCH_WIN_BUILD_CMAKE_ARGS'
     Set-CiEnv -Name 'PYTORCH_WIN_BUILD_CMAKE_ARGS' -Value ((@($cmakeArgs) + $crossArgs) -join ' ').Trim() | Out-Null

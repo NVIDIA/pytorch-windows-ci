@@ -21,11 +21,11 @@ from pathlib import Path
 JOBS = ("x86", "woa")
 # Update together with the CI matrices that name CUDA variants: --cuda rejects a value
 # missing here, failing the whole test job rather than silently applying every entry to
-# an unknown toolkit. Adding cu135 means editing this tuple and:
+# an unknown toolkit. Adding a toolkit (say cu136) means editing this tuple and:
 #   .github/workflows/windows-rtx-build-test.yml  (x86 `config` matrix)
 #   .github/workflows/windows-rtx-wheel-test.yml  (x86 `config` matrix)
 #   .github/workflows/windows-woa-build-test.yml, _woa-pr-build-test.yml (WoA cuda-version)
-CUDA_VARIANTS = ("cu132", "cu134")
+CUDA_VARIANTS = ("cu132", "cu134", "cu135")
 
 
 @dataclass(frozen=True)
@@ -46,7 +46,7 @@ class Entry:
 # Value: an Entry, or a tuple of Entries to disable different things on different cells.
 #   reason: required - why it fails
 #   jobs:   any of ("x86", "woa")                      default: both
-#   cuda:   any of ("cu132", "cu134")                  default: both
+#   cuda:   any of ("cu132", "cu134", "cu135")         default: all
 #   tests:  "TestClass" or "TestClass::test_method"    Without this field, the whole file is disabled
 KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
     # ---- Common failures: fail on both x86 RTX and WoA ----

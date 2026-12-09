@@ -32,12 +32,12 @@ Both nightly workflows report. The names follow pytorch's own
 `<build-environment> / <job> (<config>)` convention so they read natively
 alongside upstream's rows:
 
-**RTX — six rows**, one per matrix cell:
+**RTX — nine rows**, one per matrix cell:
 
 ```
-win-rtx-py312-cu132 / build          win-rtx-py312-cu134 / build
-win-rtx-py312-cu132 / test (sm89)    win-rtx-py312-cu134 / test (sm89)
-win-rtx-py312-cu132 / test (sm120)   win-rtx-py312-cu134 / test (sm120)
+win-rtx-py312-cu132 / build          win-rtx-py312-cu134 / build          win-rtx-py312-cu135 / build
+win-rtx-py312-cu132 / test (sm89)    win-rtx-py312-cu134 / test (sm89)    win-rtx-py312-cu135 / test (sm89)
+win-rtx-py312-cu132 / test (sm120)   win-rtx-py312-cu134 / test (sm120)   win-rtx-py312-cu135 / test (sm120)
 ```
 
 **WoA — two rows**, however many Python cells are enabled:
@@ -56,7 +56,7 @@ implementation detail of ours and are collapsed into the row rather than
 reported individually: CRCR asks downstream repos to aggregate their internal
 shards and avoid one callback per shard.
 
-RTX keeps `cu132` and `cu134` on separate rows, so a regression that only
+RTX keeps `cu132`, `cu134` and `cu135` on separate rows, so a regression that only
 affects one CUDA version is attributable from the HUD rather than needing our
 logs.
 
@@ -320,7 +320,7 @@ here, switching to it is a one-line change per call site.
 ### Retry policy
 
 Four attempts total, with exponential backoff and jitter (roughly 5s, 10s, 20s)
-so that eight reporting jobs hitting one relay outage do not come back in
+so that eleven reporting jobs hitting one relay outage do not come back in
 lockstep. What gets retried is decided by how the attempt failed, because the
 relay should never receive the same rejected payload twice:
 
@@ -368,7 +368,7 @@ optional and only means a field is being omitted from the payload.
 2. Confirm the nightly cron times still run late enough that the day's
    `nightly` commit already exists. If a schedule fires first, the resolver
    picks up the previous day's `main` SHA and files a stale row.
-3. Expect eight rows a night once both workflows report: six from RTX and two
+3. Expect eleven rows a night once both workflows report: nine from RTX and two
    from WoA.
 
 ## Local development

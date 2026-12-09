@@ -142,15 +142,15 @@ inside `_rtx-test.yml` to run just its slice.
 windows-rtx-build-test.yml:                          windows-rtx-wheel-test.yml:
 
   build  matrix( config )                         (no preflight job)
-      |   (2 cells)                                test  matrix( config x arch )
-      |   multi-arch wheel + SHA sidecar                  (2 x 2 = 4 cells)
+      |   (3 cells)                                test  matrix( config x arch )
+      |   multi-arch wheel + SHA sidecar                  (3 x 2 = 6 cells)
       |   uploaded as one artifact per cell
       |                                                  each cell calls
       +-> test  matrix( config x arch )                  _rtx-test.yml, which
-                (2 x 2 = 4 cells)                        internally fans out
+                (3 x 2 = 6 cells)                        internally fans out
                   each cell calls _rtx-test.yml,         5 shard runners.
                   which internally fans out 5
-                  shard runners (20 runners total).      Inside each runner:
+                  shard runners (30 runners total).      Inside each runner:
                                                            - checkout pytorch@nightly
                   Inside each runner:                      - grep public index for the
                     - pip install the build's wheel          matching devYYYYMMDD wheel
@@ -164,6 +164,9 @@ UI grouping in both workflows (orchestrator level):
   wheel-py312-cu134-build                  (windows-rtx-build-test only)
   wheel-py312-cu134-sm89-test              ... drill in for 5 shard cells
   wheel-py312-cu134-sm120-test             ... drill in for 5 shard cells
+  wheel-py312-cu135-build                  (windows-rtx-build-test only)
+  wheel-py312-cu135-sm89-test              ... drill in for 5 shard cells
+  wheel-py312-cu135-sm120-test             ... drill in for 5 shard cells
 ```
 
 `_rtx-test.yml` accepts two install paths and routes between them based
@@ -197,6 +200,7 @@ runner; add/remove entries to match the runner pool):
 | --- | --- | --- | --- |
 | 3.12 | 13.2 | `py312` | `cu132` |
 | 3.12 | 13.4 | `py312` | `cu134` |
+| 3.12 | 13.5 | `py312` | `cu135` |
 
 Python 3.13 (`py313` / `cu132`) is planned but not in the matrix yet; see
 the TODO under `config:` in `windows-rtx-build-test.yml`.
@@ -206,11 +210,11 @@ Plus `arch: [sm89, sm120]` on the orchestrator's test job, with the
 (`strategy.matrix.shard: [1, 2, 3, 4, 5]`, `NUM_TEST_SHARDS: "5"`),
 matching PR #176678.
 
-Per source-build run that's **2 build jobs + 4 orchestrator-level
-test cells** (2 configs x 2 archs); each test cell expands to 5
-nested shard runners, so the actual runner count is `2 + 4 * 5 = 22`
-GH Actions runner jobs. The wheel-test run is **4 orchestrator-
-level test cells** (20 runners after the internal shard fanout) - no
+Per source-build run that's **3 build jobs + 6 orchestrator-level
+test cells** (3 configs x 2 archs); each test cell expands to 5
+nested shard runners, so the actual runner count is `3 + 6 * 5 = 33`
+GH Actions runner jobs. The wheel-test run is **6 orchestrator-
+level test cells** (30 runners after the internal shard fanout) - no
 preflight, no per-cell wheel producer.
 
 `TORCH_CUDA_ARCH_LIST` is set per `arch` matrix entry (`8.9` for sm89,

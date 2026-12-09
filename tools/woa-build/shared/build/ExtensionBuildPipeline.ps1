@@ -148,6 +148,7 @@ function Initialize-ExtensionBuildEnv {
 
     # MSVC: /Zc:preprocessor for spec-compliant macro expansion; /EHsc for standard C++ EH.
     $clFlags = '/Zc:preprocessor /EHsc'
+    $linkFlags = ''
     $crossPythonRoot = Get-ExtensionCrossPythonRoot
     if (-not [string]::IsNullOrWhiteSpace($crossPythonRoot)) {
         # setuptools adds the x64 build interpreter's include directory; cl reads CL ahead of its
@@ -155,10 +156,14 @@ function Initialize-ExtensionBuildEnv {
         $pyInclude = Join-Path $crossPythonRoot 'include'
         if ($pyInclude -match '\s') { $pyInclude = '"{0}"' -f $pyInclude }
         $clFlags = "/I$pyInclude $clFlags"
+        # torch.utils.cpp_extension picks CUDA's lib\x64 or lib\arm64 from the build interpreter's
+        # platform, x64 here, and link reads LINK ahead of its command line the same way.
+        $linkFlags = '/LIBPATH:"{0}"' -f (Join-Path $cudaRoot 'lib\arm64')
     }
     Set-CiEnv -Name 'CFLAGS'     -Value '/Zc:preprocessor /EHsc'        | Out-Null
     Set-CiEnv -Name 'CXXFLAGS'   -Value '/Zc:preprocessor /EHsc'        | Out-Null
     Set-CiEnv -Name 'CL'         -Value $clFlags                        | Out-Null
+    Set-CiEnv -Name 'LINK'       -Value $linkFlags                      | Out-Null
     Set-CiEnv -Name 'NVCC_FLAGS' -Value '-Xcompiler /Zc:preprocessor'   | Out-Null
 }
 

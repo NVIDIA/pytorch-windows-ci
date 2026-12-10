@@ -58,12 +58,15 @@ try {
 
     # The same build dependency set woa-create-venv installs on the native runners. The image's venv
     # is used as-is because the runner VM is discarded after the job.
+    # The job sets DISTUTILS_USE_SDK=1, so setuptools takes cl.exe from PATH instead of locating MSVC
+    # itself; an sdist with no wheel for this interpreter (psutil on cp315t) needs x64 vcvars loaded.
     $requirements = Join-Path $PSScriptRoot 'shared\requirements'
     Write-CiPhase -State 'START' -Phase 'cross_venv_requirements' -Detail $cell.venvPython
     Invoke-CmdLogged -LogPath (Join-Path $logsDir 'cross-venv-requirements.log') `
         -FailureMessage "pip install of the WoA build requirements into $($cell.venvPython) failed" `
-        -Command ('"{0}" -m pip install --disable-pip-version-check --no-warn-script-location -r "{1}" -r "{2}"' -f
-            $cell.venvPython, (Join-Path $requirements 'woa-base.txt'), (Join-Path $requirements 'woa-build.txt'))
+        -Command ('call "{0}" x64 -vcvars_ver={1} >NUL && "{2}" -m pip install --disable-pip-version-check --no-warn-script-location -r "{3}" -r "{4}"' -f
+            $toolchain.visualStudio.vcvarsall, $toolchain.visualStudio.msvc, $cell.venvPython,
+            (Join-Path $requirements 'woa-base.txt'), (Join-Path $requirements 'woa-build.txt'))
     Write-CiPhase -State 'PASS' -Phase 'cross_venv_requirements'
 
     $hostTools = Invoke-WoaCrossHostTools -Toolchain $toolchain -Cell $cell -PytorchRoot $PytorchRoot `

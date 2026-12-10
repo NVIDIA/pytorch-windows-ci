@@ -10,8 +10,8 @@ name: _woa-test
 # SHA travels with the wheels in `built_pytorch_sha.txt`, so the test checkout
 # pins the exact source that produced the wheel.
 #
-# One invocation is a single WoA test cell for the given Python (py311..py314 or
-# free-threaded py314t), CTK 13.5; the orchestrator calls it once per built
+# One invocation is a single WoA test cell for the given Python (py311..py315 or
+# free-threaded py314t / py315t), CTK 13.5; the orchestrator calls it once per built
 # version. `test-tier` picks what the cell runs:
 #
 #   full  - the run_test.py suite. Sharding is an internal fan-out: the `setup`
@@ -48,7 +48,7 @@ on:
         required: false
         default: "3.13"
       python-label:
-        description: "Python label selecting the venv (py311 | py312 | py313 | py314 | py314t)."
+        description: "Python label selecting the venv (py311 | py312 | py313 | py314 | py314t | py315 | py315t)."
         type: string
         required: false
         default: "py313"

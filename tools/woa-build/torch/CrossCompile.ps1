@@ -458,7 +458,9 @@ function Update-WoaCrossWheelExtensionTag {
 
     .PARAMETER RequiredEntry
       Regex for a wheel entry that must exist after the rename. Empty skips the check, for the
-      extension wheels, whose stable-ABI modules carry no tag to rename.
+      extension wheels, whose stable-ABI modules carry no tag to rename. The default also accepts
+      an untagged torch/_C.pyd: CPython before 3.13 has no SOABI on Windows, so py311/py312 builds
+      name it that way, and an untagged module loads on any architecture.
     #>
     [CmdletBinding()]
     [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
@@ -466,7 +468,7 @@ function Update-WoaCrossWheelExtensionTag {
         Justification = 'Rewrites a wheel this job just built; -WhatIf would be noise.')]
     param(
         [Parameter(Mandatory)][string] $WheelPath,
-        [string] $RequiredEntry = '^torch/_C\.cp\d+t?-win_arm64\.pyd$'
+        [string] $RequiredEntry = '^torch/_C(\.cp\d+t?-win_arm64)?\.pyd$'
     )
 
     if ([System.IO.Path]::GetFileName($WheelPath) -notmatch '-win_arm64\.whl$') {

@@ -29,11 +29,11 @@ on:
         required: false
         default: "woa-arm64"
       python-version:
-        description: "Dotted Python version of the cell (3.11 | 3.12 | 3.13 | 3.14 | 3.14t)."
+        description: "Dotted Python version of the cell (3.11 | 3.12 | 3.13 | 3.14 | 3.14t | 3.15 | 3.15t)."
         type: string
         required: true
       python-label:
-        description: "Python label of the cell (py311 | ... | py314t)."
+        description: "Python label of the cell (py311 | ... | py315t)."
         type: string
         required: true
       build-run-id:

@@ -27,5 +27,9 @@
         # ~95 chars and nvcc has no long-path support at all. Set the env var to empty to fall back
         # to torch's default location.
         TorchExtensionsDir = 'C:\ci\woa\scratch\te'
+        # Inductor cache root (exported as TORCHINDUCTOR_CACHE_DIR), also under the per-job scratch:
+        # the default %TEMP%\torchinductor_<user> persists across jobs and Python builds, and its
+        # cache keys don't cover CL, so stale modules get reused. Empty to fall back to the default.
+        TorchInductorCacheDir = 'C:\ci\woa\scratch\ic'
     }
 }

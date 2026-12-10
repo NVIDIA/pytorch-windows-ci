@@ -32,14 +32,14 @@ name: windows-woa-build-test
 #
 #   prep (resolve ref @ nightly -> upstream main SHA)
 #       |
-#   build  matrix( python in 3.11/3.12/3.13/3.14/3.14t ), CTK 13.5
+#   build  matrix( python in 3.11/3.12/3.13/3.14/3.14t/3.15/3.15t ), CTK 13.5
 #       |    each: vanilla -> cuda_embed -> torchaudio -> torchvision -> upload
-#       |    (3.14t is the free-threaded / no-GIL build -> cp314t wheels)
+#       |    (3.14t / 3.15t are the free-threaded / no-GIL builds -> cp314t / cp315t wheels)
 #       |    `vars.WOA_BUILD_HOST` = `cross` builds all of them on an x86 Job
 #       |    Query Service runner instead of the arm64 runner
 #       |
 #       +-> test  matrix( same python cells, CTK 13.5 )   [needs: build]
-#       |         tier per cell: `full` (3.13) fans out 4 run_test.py shards,
+#       |         tier per cell: `full` (3.15, 3.15t) fans out 4 run_test.py shards,
 #       |         `smoke` (every other version) runs one wheel smoke job
 #       |
 #       +-> publication  sign -> GitHub Release -> Kitmaker   [needs: build, opt-in only]
@@ -94,11 +94,11 @@ env:
   # Python labels the reporting jobs reduce into those two rows. Must list
   # exactly the cells currently enabled in the `config` matrix below - see the
   # note there before enabling or disabling one.
-  PYTHON_LABELS: py311 py312 py313 py314 py314t
+  PYTHON_LABELS: py311 py312 py313 py314 py314t py315 py315t
   # The subset of PYTHON_LABELS whose matrix `tier` is `full`. Only these cells
   # upload run_test.py shard reports, so they alone feed the test row's counts
   # (every cell still feeds its conclusion). Must match the `tier` fields below.
-  FULL_TEST_LABELS: py313
+  FULL_TEST_LABELS: py315 py315t
 
 jobs:
   # ===========================================================================
@@ -284,12 +284,14 @@ jobs:
           # The list feeds BOTH the build and test matrices.
           - { version: "3.11", label: "py311", tier: "smoke" }
           - { version: "3.12", label: "py312", tier: "smoke" }
-          - { version: "3.13", label: "py313", tier: "full" }
+          - { version: "3.13", label: "py313", tier: "smoke" }
           - { version: "3.14", label: "py314", tier: "smoke" }
-          # Free-threaded (no-GIL) 3.14 -> cp314t wheels. The runner venv `py314t`
-          # is backed by python3.14t.exe; the build tooling is driven by the venv,
-          # so no extra build flag is needed here.
+          # Free-threaded (no-GIL) 3.14t / 3.15t -> cp314t / cp315t wheels. The
+          # venv is backed by python3.1Xt.exe; the build tooling is driven by the
+          # venv, so no extra build flag is needed here.
           - { version: "3.14t", label: "py314t", tier: "smoke" }
+          - { version: "3.15", label: "py315", tier: "full" }
+          - { version: "3.15t", label: "py315t", tier: "full" }
     uses: ./.github/workflows/_woa-build.yml
     with:
       runner-base: ${{ inputs.runner-base || 'woa-arm64' }}

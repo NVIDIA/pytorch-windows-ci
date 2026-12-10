@@ -14,11 +14,11 @@ read the results. For the design and the locked decisions see
 
 ```
 prep (resolve pytorch ref)                        ubuntu-latest
-  └─ build  matrix(py311,py312,py313,py314,py314t) woa-arm64   ── each cell:
+  └─ build  matrix(py311,py312,py313,py314,py314t,py315,py315t) woa-arm64   ── each cell:
   │         vanilla → cuda_embed → torchaudio → torchvision → upload wheel artifact
   └─ test   matrix(same cells)   [needs: build]    woa-arm64   ── per cell tier:
-       │    full  (py313)                  → N run_test.py shards
-       │    smoke (py311,py312,py314,py314t) → one wheel smoke job
+       │    full  (py315,py315t)                  → N run_test.py shards
+       │    smoke (py311,py312,py313,py314,py314t) → one wheel smoke job
        └─ test-summary  (if: always())             ubuntu-latest
 ```
 
@@ -27,16 +27,16 @@ prep (resolve pytorch ref)                        ubuntu-latest
 - **`_woa-test.yml`** — reusable test workflow (one call per Python cell). Its
   `test-tier` input, set from the matrix cell's `tier`, selects the internal
   shard matrix (`full`) or the single `smoke` job.
-- `py314t` is the free-threaded (no-GIL) 3.14 build and produces `cp314t` wheels.
+- `py314t` and `py315t` are the free-threaded (no-GIL) builds and produce `cp314t` / `cp315t` wheels.
 
 ### Test tiers
 
-Every Python version is built, but only one is tested in full:
+Every Python version is built, but only the newest, regular and free-threaded, is tested in full:
 
 | Tier | Cells | What runs | Needs a pytorch checkout |
 | --- | --- | --- | --- |
-| `full` | `py313` | the `run_test.py` suite, `num-shards` shards | yes |
-| `smoke` | `py311`, `py312`, `py314`, `py314t` | [`scripts/woa-smoke/wheel_smoke.py`](../scripts/woa-smoke/wheel_smoke.py) in one job | no |
+| `full` | `py315`, `py315t` | the `run_test.py` suite, `num-shards` shards | yes |
+| `smoke` | `py311`, `py312`, `py313`, `py314`, `py314t` | [`scripts/woa-smoke/wheel_smoke.py`](../scripts/woa-smoke/wheel_smoke.py) in one job | no |
 
 The smoke job installs the same wheels a full cell does (the shared
 `woa-install-wheels` action), then checks that the interpreter is the one the
@@ -68,11 +68,11 @@ fixed config:
 | Setting | Value | Meaning |
 | --- | --- | --- |
 | pytorch ref | `nightly` | `pytorch/pytorch` ref built + tested, resolved to a full commit SHA in `prep`. |
-| python versions | `3.11,3.12,3.13,3.14,3.14t` | Every enabled cell is built and tested at its matrix [tier](#test-tiers) (`3.14t` = free-threaded). There is no version-subset input. |
+| python versions | `3.11,3.12,3.13,3.14,3.14t,3.15,3.15t` | Every enabled cell is built and tested at its matrix [tier](#test-tiers) (`t` = free-threaded). There is no version-subset input. |
 | shards | `4` | Shard count for **full-tier** cells; **must match** the `shard:` matrix length in `_woa-test.yml` (fixed for now; see plan section 4). Smoke-tier cells always run one job. |
 
-A nightly builds five Python cells, then runs 4 shards for `py313` plus four
-short smoke jobs, all on one shared pool.
+A nightly builds seven Python cells, then runs 4 shards each for `py315` and
+`py315t` plus five short smoke jobs, all on one shared pool.
 
 The `prep` job prints the resolved config to the run summary. Each build cell
 records the concrete pytorch commit into `built_pytorch_sha.txt` inside its wheel
@@ -108,8 +108,8 @@ pool must be provisioned to the contract in [plan section 10](./woa-ci-plan.md#1
 Summary:
 
 - **PowerShell 7 (`pwsh`)** and `ninja` on `PATH`; `git` with long-path support.
-- **Clean ARM64 CPython interpreters only** (`3.11`, `3.12`, `3.13`, `3.14` and the
-  free-threaded `3.14t` via `python3.14t.exe`) installed `--architecture arm64` by
+- **Clean ARM64 CPython interpreters only** (`3.11`, `3.12`, `3.13`, `3.14`, `3.15` and the
+  free-threaded `3.14t` / `3.15t` via `python3.14t.exe` / `python3.15t.exe`) installed `--architecture arm64` by
   the infra provisioner. **No pre-built venvs** — each job builds its own fresh,
   throwaway venv from the clean interpreter (`woa-create-venv`, under `C:\ci\woa\scratch\venv`,
   wiped by strict-clean), then installs a **role-scoped** dependency set from

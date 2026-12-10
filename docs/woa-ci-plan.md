@@ -24,8 +24,8 @@ wrapped in GitHub Actions workflows + composite actions.
 | Engine | GitHub Actions, mirroring the x86 `_rtx-*` structure; the vendored PowerShell build library is the reusable guts. |
 | Workflows | **Only the build-test workflow** (no wheel-test / manual / upstream-pull / relay analogs). |
 | Content | torch vanilla → `cuda_embed` → **torchaudio + torchvision** → test → summary. Phased delivery is fine, but **extensions are P0** (part of the first functional CI, not deferred). |
-| Build configs | CTK **13.5**, Python **3.11, 3.12, 3.13, 3.14, 3.14t** (5 build cells; `3.14t` = free-threaded / no-GIL → `cp314t` wheels). |
-| Test configs | CTK **13.5**, all built Python cells (one test cell per version). |
+| Build configs | CTK **13.5**, Python **3.11, 3.12, 3.13, 3.14, 3.14t, 3.15, 3.15t** (7 build cells; `3.14t` / `3.15t` = free-threaded / no-GIL → `cp314t` / `cp315t` wheels). |
+| Test configs | CTK **13.5**, all built Python cells (one test cell per version): the full suite on 3.15 and 3.15t, a wheel smoke job on the rest. |
 | CTK/cuDNN | **No per-pipeline toolkit update.** Pre-existing toolchain is used (drop `Invoke-ToolkitUpdate.ps1`). |
 | Runner image | **None.** All dependencies preinstalled per runner. |
 | Wheel handoff | **GitHub Actions artifacts** (build → test). |
@@ -144,8 +144,8 @@ per-pipeline CTK update), UNC publish, `report_triage` (summary only).
 ## 6. Config matrix
 
 - **Build** (`_woa-build.yml`, matrix over python): CTK 13.5 × {py311, py312,
-  py313, py314, py314t} → 5 wheel artifacts (each = vanilla + `cuda_embed` +
-  extensions). `py314t` is the free-threaded build and yields `cp314t` wheels.
+  py313, py314, py314t, py315, py315t} → 7 wheel artifacts (each = vanilla + `cuda_embed` +
+  extensions). `py314t` / `py315t` are the free-threaded builds and yield `cp314t` / `cp315t` wheels.
 - **Test** (`_woa-test.yml`, matrix over the same python cells): CTK 13.5 × each
   built version → each cell consumes its own wheel artifact and fans out into the
   fixed shard matrix.
@@ -159,7 +159,7 @@ Job graph:
 ```
 prep (resolve pytorch ref @ nightly)
   |
-build   matrix( python in 311/312/313/314/314t ), CTK 13.5
+build   matrix( python in 311/312/313/314/314t/315/315t ), CTK 13.5
   |      each: vanilla -> cuda_embed -> torchaudio(cont-on-err) -> torchvision(cont-on-err) -> upload artifact
   |
 test    matrix( same python cells, CTK 13.5 ) x shard(1..N fixed)   [needs: build]
@@ -194,7 +194,7 @@ test-summary   parse_failures.py --shards-root (per-cell + overall)
 10. Persistent self-hosted **Windows arm64** GitHub Actions runner agents registered
     to this repo with the agreed label (e.g. `woa-arm64`), serving both build and test.
 11. Preinstalled per runner (no image build): MSVC arm64, CUDA 13.5 + cuDNN, the
-    clean ARM64 CPython interpreters (py311–py314 plus free-threaded py314t) and
+    clean ARM64 CPython interpreters (py311–py315 plus free-threaded py314t / py315t) and
     Rust/Cargo, Git Bash — but NO pre-built venvs (each job builds its own via
     `woa-create-venv`; delvewheel + the build/test deps are installed per job).
 
@@ -256,7 +256,7 @@ each job builds its own throwaway venv from a clean interpreter and strict-clean
 wipes it, so nothing a job installs can leak into the next job.
 
 - Preinstalled per runner: the clean ARM64 CPython interpreters `3.11`, `3.12`,
-  `3.13`, `3.14`, and the free-threaded `3.14t` (`python3.14t.exe`), all installed
+  `3.13`, `3.14`, `3.15`, and the free-threaded `3.14t` / `3.15t` (`python3.14t.exe` / `python3.15t.exe`), all installed
   `--architecture arm64` by the infra provisioner (`WingetPackages`). Rust/Cargo is
   also preinstalled so Rust-sdist test deps build where no win_arm64 wheel exists.
 - Per job, `woa-create-venv` (→ `tools/woa-build/shared/build/New-WoaJobVenv.ps1`):

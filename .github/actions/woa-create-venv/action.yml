@@ -24,10 +24,10 @@ inputs:
     description: "Which dependency set to install: 'build' (base + build tooling), 'test' (base + test harness + best-effort extended) or 'smoke' (base + test harness)."
     required: true
   python-version:
-    description: "Python version in dotted form (3.11 | 3.12 | 3.13 | 3.14 | 3.14t). A trailing 't' selects the free-threaded build."
+    description: "Python version in dotted form (3.11 | 3.12 | 3.13 | 3.14 | 3.14t | 3.15 | 3.15t). A trailing 't' selects the free-threaded build."
     required: true
   python-label:
-    description: "Python label (py311 | py312 | py313 | py314 | py314t); names the venv folder."
+    description: "Python label (py311 | py312 | py313 | py314 | py314t | py315 | py315t); names the venv folder."
     required: true
   venv-path:
     description: "Absolute path of the venv to create (should live under the job scratch tree so strict-clean wipes it)."

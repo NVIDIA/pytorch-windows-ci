@@ -169,20 +169,58 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
         jobs=("woa",),
         tests=("TestExportOpInfoCPU::test_fake_export_xpu",),
     ),
-    "test_serialization": Entry(reason="4gb_file and filelike_exceptions fail; debug required", jobs=("woa",)),
-    "test_cpp_extensions_jit": Entry(reason="test_jit_cudnn_extension fails; debug required", jobs=("woa",)),
+    "test_serialization": Entry(
+        reason=(
+            "4gb_file: MemoryError at ~12 GB peak; the two zoneinfo tests: needs tzdata, a dependency "
+            "the WoA test venv doesn't install ('No time zone found with key UTC')"
+        ),
+        jobs=("woa",),
+        tests=(
+            "TestSerialization::test_serialization_4gb_file",
+            "TestSerialization::test_weights_only_blocked_func_error_msg",
+            "TestSerialization::test_weights_only_with_zoneinfo_unpickle_registration_success",
+        ),
+    ),
+    "test_cpp_extensions_jit": Entry(
+        reason=(
+            "cudnn_extension: needs the cuDNN headers, a dependency (cudnn.h not found); "
+            "cuda_archflags: built for sm_120 where sm_121 is expected; debug required"
+        ),
+        jobs=("woa",),
+        tests=(
+            "TestCppExtensionJITCUDA::test_jit_cudnn_extension",
+            "TestCppExtensionJITCUDA::test_jit_cuda_archflags",
+        ),
+    ),
     "cpython/v3_13/test_enum": Entry(reason="test_pydoc fails; debug required", jobs=("woa",)),
     "cpython/v3_13/test_fractions": Entry(reason="test_format_f_presentation_type fails; debug required", jobs=("woa",)),
     "cpython/v3_13/test_fstring": Entry(reason="test_conversions fails; debug required", jobs=("woa",)),
-    "cpython/v3_13/test_int": Entry(reason="test_int_max_str_digits_is_per_interpreter fails; debug required", jobs=("woa",)),
-    "cpython/v3_13/test_richcmp": Entry(reason="test_recursion fails; debug required", jobs=("woa",)),
+    "cpython/v3_13/test_richcmp": Entry(
+        reason=(
+            "under run_test.py: RecursionError, cannot set the recursion limit to 27 at depth 37 (the harness "
+            "adds stack depth); passes under plain pytest"
+        ),
+        jobs=("woa",),
+        tests=("MiscTest::test_recursion",),
+    ),
     "cpython/v3_13/test_reprlib": Entry(
         reason="Expects repr(sys.stdin) == '<stdin>' but pytest capture replaces stdin; skipped upstream",
         jobs=("woa",),
         tests=("ReprTests::test_custom_repr",),
     ),
-    "functorch/test_vmap": Entry(reason="test_op_has_batch_rule fmod/remainder fail; debug required", jobs=("woa",)),
-    "functorch/test_eager_transforms": Entry(reason="test_compile_vmap_hessian_cpu fails; debug required", jobs=("woa",)),
+    "functorch/test_vmap": Entry(
+        reason="unexpected success: the fmod/remainder xfail is for x86 Sleef vectorized fmodf; arm64 is correct",
+        jobs=("woa",),
+        tests=(
+            "TestVmapOperatorsOpInfoDeviceCPU::test_op_has_batch_rule_fmod_cpu_float32",
+            "TestVmapOperatorsOpInfoDeviceCPU::test_op_has_batch_rule_remainder_cpu_float32",
+        ),
+    ),
+    "functorch/test_eager_transforms": Entry(
+        reason="unexpected success: expectedFailureIf(IS_WINDOWS and TEST_CUDA) is stale when MSVC is present",
+        jobs=("woa",),
+        tests=("TestCompileTransformsDeviceCPU::test_compile_vmap_hessian_cpu",),
+    ),
     "dynamo/test_dynamo_decompositions": Entry(
         reason="Currently failing, debug required",
         jobs=("woa",),
@@ -193,7 +231,11 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
         jobs=("woa",),
         tests=("TestComplexTensorCPU::test_consistency_mm_cpu_complex64",),
     ),
-    "inductor/test_aoti_torchbind_constants": Entry(reason="torchbind constants tests fail; debug required", jobs=("woa",)),
+    "inductor/test_aoti_torchbind_constants": Entry(
+        reason="LNK1112: an x64 object is linked into the ARM64 AOTI build; see pytorch/pytorch#207742",
+        jobs=("woa",),
+        tests=("TestTorchbindAOTIDeviceCPU",),
+    ),
 }
 
 

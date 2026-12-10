@@ -93,7 +93,7 @@ third-party OSS notices.
 | --- | --- | --- | --- |
 | `windows-rtx-wheel-test.yml`           | Each test cell checks out `pytorch/pytorch` at `pytorch-ref` (default `nightly`) via `actions/checkout@v7` (which resolves the branch to a concrete commit), records the actual HEAD SHA + commit date into the cell's job summary, then greps `download.pytorch.org/whl/nightly/torch/` for the wheel whose filename carries that exact `devYYYYMMDD` tag together with the matrix `cu<label>` / `cp<pyshort>` tags and `pip install`s the resolved absolute URL before running `.ci/pytorch/win-test.sh`. Fails fast if no matching wheel exists, so the wheel under test always shares its commit date with the pytorch source on disk. No preflight job, no artifact transit. | Parked: `workflow_call` only (nothing calls it); the nightly cron is commented out | `_rtx-test.yml` (sm89 + sm120 in one matrix) |
 | `windows-rtx-build-test.yml`            | Full source build (multi-arch wheel) + test. A PR run, called by `upstream-pull.yml`, is pinned to the approved head SHA and may narrow the matrix via subset filters. | `schedule` (`20 9 * * *` = 14:50 IST), `workflow_call` (from `upstream-pull.yml`); no manual trigger | `prep` -> `_rtx-build.yml` -> `_rtx-test.yml` (sm89 + sm120 in one matrix); `report-*-crcr` |
-| `windows-woa-build-test.yml` | Builds and tests the WoA wheel matrix from source on the shared arm64 pool, and can sign and publish the wheels it built (opt-in; see [WoA wheel signing and publication](woa-wheel-publishing.md)). PR runs use `_woa-pr-build-test.yml`, the same build and test jobs without publication or HUD reporting. | `schedule` (`50 9 * * *` = 15:20 IST); no manual trigger | `prep` -> `_woa-build.yml` -> `_woa-test.yml` -> `test-summary`; `publication` -> `_woa-sign-publish.yml`; `report-*-crcr` |
+| `windows-woa-build-test.yml` | Builds and tests the WoA wheel matrix from source on the shared arm64 pool, across all five Python cells (the full suite on 3.13, a wheel smoke job on the others; see [Test tiers](woa-ci.md#test-tiers)), and can sign and publish the wheels it built (opt-in; see [WoA wheel signing and publication](woa-wheel-publishing.md)). PR runs use `_woa-pr-build-test.yml`, the same build and test jobs without publication or HUD reporting. | `schedule` (`50 9 * * *` = 15:20 IST); no manual trigger | `prep` -> `_woa-build.yml` -> `_woa-test.yml` -> `test-summary`; `publication` -> `_woa-sign-publish.yml`; `report-*-crcr` |
 
 Both build/test orchestrators end in two terminal `report-*-crcr` jobs that
 publish the nightly's results to the upstream PyTorch HUD. They hang off the
@@ -301,10 +301,12 @@ test-stats scripts, and the vendored WoA build/test library under
     woa-preflight-build/             # verify WoA build toolchain
     woa-preflight-test/              # verify WoA test environment
     woa-create-venv/                 # create a fresh per-job arm64 venv
+    woa-install-wheels/              # install + import-check a WoA cell's wheels
     woa-strict-clean/                # clean persistent-runner state
 scripts/
   runner-diagnostics/
     monitor.ps1                      # background sampler (host + GPU JSONL)
+  woa-smoke/                         # WoA smoke-tier checks for non-full-test Python cells
   test-summary/                      # aggregate + parse shard failures for the summary job
   test-stats/                        # committed test times that seed shard balancing
   local-artifact/                    # host-local artifact staging helpers

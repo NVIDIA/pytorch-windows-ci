@@ -96,14 +96,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # The nightly's `config` list, cell for cell, including its TEMPORARY
-        # narrowing to 3.13.
+        # The nightly's `config` list, cell for cell, tiers included.
         config: &config
-          # - { version: "3.11", label: "py311" }
-          # - { version: "3.12", label: "py312" }
-          - { version: "3.13", label: "py313" }
-          # - { version: "3.14", label: "py314" }
-          # - { version: "3.14t", label: "py314t" }
+          - { version: "3.11", label: "py311", tier: "smoke" }
+          - { version: "3.12", label: "py312", tier: "smoke" }
+          - { version: "3.13", label: "py313", tier: "full" }
+          - { version: "3.14", label: "py314", tier: "smoke" }
+          - { version: "3.14t", label: "py314t", tier: "smoke" }
     uses: ./.github/workflows/_woa-build.yml
     with:
       runner-base: woa-arm64
@@ -137,6 +136,7 @@ jobs:
       cuda-version: "13.5"
       cuda-arch-list: "8.9;10.3+PTX;12.0;12.1+PTX"
       build-environment: win-woa-arm64
+      test-tier: ${{ matrix.config.tier }}
       test-config: "default"
       num-shards: ${{ needs.prep.outputs.num-shards }}
       wheel-artifact: woa-${{ matrix.config.label }}-cu135-${{ github.run_id }}

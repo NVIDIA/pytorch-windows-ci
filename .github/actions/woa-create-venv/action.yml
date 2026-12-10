@@ -14,12 +14,14 @@ description: >
   tools/woa-build/shared/build/New-WoaJobVenv.ps1. The `role` selects the requirement files:
     - build: woa-base.txt + woa-build.txt (strict)                    - the build toolchain only.
     - test : woa-base.txt + woa-test.txt (strict) + woa-test-extended.txt (best-effort).
-  woa-base.txt is shared (both roles need it to build sdists / JIT cpp extensions + runtime).
+    - smoke: woa-base.txt + woa-test.txt (strict)                     - pytest, without the
+             domain/ONNX/solver stack only run_test.py needs.
+  woa-base.txt is shared (every role needs it to build sdists / JIT cpp extensions + runtime).
   Returns the venv activation script.
 
 inputs:
   role:
-    description: "Which dependency set to install: 'build' (base + build tooling) or 'test' (base + test harness + best-effort extended)."
+    description: "Which dependency set to install: 'build' (base + build tooling), 'test' (base + test harness + best-effort extended) or 'smoke' (base + test harness)."
     required: true
   python-version:
     description: "Python version in dotted form (3.11 | 3.12 | 3.13 | 3.14 | 3.14t). A trailing 't' selects the free-threaded build."
@@ -71,8 +73,12 @@ runs:
             $core = @($base, (Join-Path $reqDir "woa-test.txt"))
             $extended = @((Join-Path $reqDir "woa-test-extended.txt"))
           }
+          "smoke" {
+            $core = @($base, (Join-Path $reqDir "woa-test.txt"))
+            $extended = @()
+          }
           default {
-            Write-Host "::error title=WoA create venv::Unknown role '$($env:INPUT_ROLE)' (expected 'build' or 'test')."
+            Write-Host "::error title=WoA create venv::Unknown role '$($env:INPUT_ROLE)' (expected 'build', 'test' or 'smoke')."
             exit 1
           }
         }

@@ -3,8 +3,8 @@
 
 name: _woa-publish
 
-# Publish every signed + validated cell as one GitHub Release, then release it to
-# pypi.nvidia.com through Kitmaker.
+# Publish the signed + validated cells `_woa-sign-publish.yml` chose as one GitHub Release,
+# then release it to pypi.nvidia.com through Kitmaker.
 #
 #   github-release    refuse any signed file the signing job of this run did not attest,
 #                     attach the wheels and their evidence to an immutable release, then
@@ -43,6 +43,10 @@ on:
         description: "The windows-woa-build-test run that built the wheels. Every manifest must name it."
         type: string
         required: true
+      cells:
+        description: "Space-separated labels of the cells to release, as scripts/publish/select_cells.py chose them. The release carries exactly these."
+        type: string
+        required: true
       release-justification:
         description: "Required for channel=release. Recorded in the release notes."
         type: string
@@ -71,6 +75,9 @@ on:
       release-tag:
         description: "Tag of the verified GitHub Release."
         value: ${{ jobs.github-release.outputs.tag }}
+      released-cells:
+        description: "JSON list of the cells the release carries."
+        value: ${{ jobs.github-release.outputs.cells }}
       kitmaker-released:
         description: "'true' once the production release is listed on pypi.nvidia.com."
         value: ${{ jobs.kitmaker-release.outputs.released }}
@@ -136,6 +143,7 @@ jobs:
     outputs:
       tag: ${{ steps.publish.outputs.tag }}
       report: ${{ steps.publish.outputs.report }}
+      cells: ${{ steps.publish.outputs.cells }}
     steps:
       - name: Checkout OOT tooling repo
         uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
@@ -145,23 +153,41 @@ jobs:
           persist-credentials: false
 
       # Signed wheels + manifest + signature report, and the WoA validation report, for
-      # every cell that got this far. github_release.py refuses any wheel not covered by
-      # all three, so a cell that failed validation cannot slip in. Not merged: every cell
-      # carries its own copy of any wheel built for several Pythons (an abi3 or py3-none
-      # extension) under one name, and merging would let one silently overwrite another.
-      - name: Download signed wheels
+      # every cell that got this far - including one that failed validation, whose report
+      # was uploaded anyway. Not merged: every cell carries its own copy of any wheel built
+      # for several Pythons (an abi3 or py3-none extension) under one name, and merging
+      # would let one silently overwrite another. One step for both kinds: download-artifact
+      # extracts a lone matching artifact straight into `path`, without its directory,
+      # and a single cell's signed artifact would be exactly that.
+      - name: Download signed wheels and validation reports
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: woa-*-cu135-signed-${{ github.run_id }}
+          pattern: woa-*-cu135-{signed,validation}-${{ github.run_id }}
           merge-multiple: false
-          path: assets
+          path: downloads
 
-      - name: Download validation reports
-        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
-        with:
-          pattern: woa-*-cu135-validation-${{ github.run_id }}
-          merge-multiple: true
-          path: assets
+      # By artifact name, then github_release.py refuses evidence from any cell but these,
+      # so an artifact posing as a chosen cell cannot carry in one that was left out.
+      - name: Keep only the cells chosen for release
+        shell: bash
+        env:
+          CELLS: ${{ inputs.cells }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          mkdir -p assets
+          for dir in downloads/*; do
+            name="$(basename "$dir")"
+            if [[ ! -d "$dir" || ! "$name" =~ ^woa-(py3[0-9]+t?)-cu135-(signed|validation)-${GITHUB_RUN_ID}$ ]]; then
+              echo "::error title=release cells::unexpected download '$name'" >&2
+              exit 1
+            fi
+            if [[ " $CELLS " == *" ${BASH_REMATCH[1]} "* ]]; then
+              mv "$dir" "assets/$name"
+            else
+              echo "leaving out $name: ${BASH_REMATCH[1]} was not chosen for release"
+            fi
+          done
 
       - name: Check every signed file was attested by this run's signing job
         shell: bash
@@ -178,15 +204,17 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           CHANNEL: ${{ inputs.channel }}
           BUILD_RUN_ID: ${{ inputs.build-run-id }}
+          CELLS: ${{ inputs.cells }}
           JUSTIFICATION: ${{ inputs.release-justification }}
         run: |
           set -euo pipefail
           python3 oot/scripts/publish/github_release.py \
             --asset-dir assets --channel "$CHANNEL" \
             --repository "$GITHUB_REPOSITORY" --target-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
-            --build-run-id "$BUILD_RUN_ID" \
+            --build-run-id "$BUILD_RUN_ID" --cells "$CELLS" \
             --justification "$JUSTIFICATION" --report report/release-report.json
           echo "tag=$(jq -r .tag report/release-report.json)" >> "$GITHUB_OUTPUT"
+          echo "cells=$(jq -c .cells report/release-report.json)" >> "$GITHUB_OUTPUT"
           echo "report=$(jq -c . report/release-report.json)" >> "$GITHUB_OUTPUT"
 
       - name: Upload release report

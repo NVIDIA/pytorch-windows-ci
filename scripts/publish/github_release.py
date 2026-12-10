@@ -14,7 +14,9 @@ Note [Only a validated set is publishable]
     and all three must agree on the signed SHA-256. The files arrive through
     different jobs on different machines; checking them against each other here
     is what stops a wheel that skipped validation - or was replaced after it -
-    from being attached to a release.
+    from being attached to a release. The evidence must also come from exactly
+    the cells select_cells.py chose from the jobs' conclusions, so an artifact
+    passing itself off as a chosen cell cannot bring in one that was left out.
 
 Note [Why the release must be immutable]
     With immutable releases enabled on the repository, a published release's
@@ -43,6 +45,16 @@ Note [Re-running is verification, not re-publication]
     workflow run), it is verified against the local assets and never modified.
     A mismatch fails - with immutable releases it could not be repaired anyway,
     and the tag embeds the run id, so the next run gets a fresh one.
+
+Note [A cell cannot join its release late]
+    "Re-run failed jobs" re-runs a cell's failed sign or validate job and then
+    the publication behind it, which finds the release the first attempt made
+    without that cell. That release cannot take new assets, so it stays as it
+    is: the late cell is named in a warning and left out, and the rest of the
+    publication carries on against the cells already released. Kitmaker's
+    production step submits nothing for wheels the index already lists at the
+    same SHA-256. A release holding a cell this attempt did not choose is a
+    contradiction, and is refused.
 
 Note [A wheel several cells build is published once]
     A wheel that installs on more than one interpreter - a `cp310-abi3` or a
@@ -179,12 +191,13 @@ def collect_assets(asset_dir: Path) -> list[Asset]:
     return assets
 
 
-def check_evidence(assets: list[Asset]) -> dict:
+def check_evidence(assets: list[Asset], *, cells: list[str] | set[str] | None = None) -> dict:
     """Cross-check wheels against manifest, signature and validation reports.
 
-    Returns the cells, the torch version and the pytorch source SHAs for the
-    release notes, and `assets`: the set to publish, with one copy of each
-    filename. See Note [Only a validated set is publishable] and
+    With `cells`, the evidence must come from exactly those cells. Returns the
+    cells, the torch version and the pytorch source SHAs for the release notes,
+    and `assets`: the set to publish, with one copy of each filename. See
+    Note [Only a validated set is publishable] and
     Note [A wheel several cells build is published once].
     """
     by_name: dict[str, list[Asset]] = {}
@@ -198,6 +211,16 @@ def check_evidence(assets: list[Asset]) -> dict:
             evidence.setdefault(match["cell"], {})[match["kind"]] = data
 
     problems, covered, torch_versions, pytorch_shas, build_runs = [], set(), set(), {}, {}
+    if cells is not None:
+        wanted = set(cells)
+        if not wanted:
+            problems.append("no cells were chosen for release")
+        unchosen = sorted(set(evidence) - wanted, key=_cell_order)
+        absent = sorted(wanted - set(evidence), key=_cell_order)
+        if unchosen:
+            problems.append(f"evidence from cells not chosen for release: {unchosen}")
+        if absent:
+            problems.append(f"cells chosen for release have no evidence: {absent}")
     chosen: dict[str, tuple[str, Asset]] = {}
     for cell in sorted(evidence, key=_cell_order):
         kinds = evidence[cell]
@@ -260,6 +283,42 @@ def check_evidence(assets: list[Asset]) -> dict:
         "assets": sorted(published, key=lambda a: a.name),
         "shared": {name: cell for name, (cell, _) in chosen.items() if len(by_name[name]) > 1},
     }
+
+
+def released_cells(release: dict) -> set[str]:
+    """The cells whose manifest an existing release carries."""
+    return {m["cell"] for a in release.get("assets", []) or []
+            if (m := _EVIDENCE.match(str(a.get("name", "")))) and m["kind"] == "release-manifest"}
+
+
+def cells_assets(assets: list[Asset], cells: set[str]) -> list[Asset]:
+    """The evidence of `cells`, and the wheel copies their manifests vouch for."""
+    kept, vouched = [], set()
+    for asset in assets:
+        match = _EVIDENCE.match(asset.name)
+        if match and match["cell"] in cells:
+            kept.append(asset)
+            if match["kind"] == "release-manifest":
+                manifest = json.loads(asset.path.read_text(encoding="utf-8"))
+                vouched |= {(w.get("filename"), w.get("signed_sha256")) for w in manifest.get("wheels", [])}
+    return kept + [a for a in assets if _WHEEL.match(a.name) and (a.name, a.sha256) in vouched]
+
+
+def as_released(assets: list[Asset], evidence: dict, release: dict, tag: str) -> dict:
+    """`evidence` narrowed to the cells `release` already carries.
+
+    See Note [A cell cannot join its release late].
+    """
+    chosen, released = set(evidence["cells"]), released_cells(release)
+    if released == chosen:
+        return evidence
+    if not released or not released < chosen:
+        raise ValueError(f"release {tag} already exists with cells {sorted(released, key=_cell_order)}, "
+                         f"but this attempt chose {sorted(chosen, key=_cell_order)}")
+    late = sorted(chosen - released, key=_cell_order)
+    print(f"::warning title=github release::{late} passed after release {tag} was published without them; "
+          "an immutable release cannot take new assets, so they are left out of it")
+    return check_evidence(cells_assets(assets, released), cells=released)
 
 
 def verify_release(
@@ -392,6 +451,7 @@ def publish(
     env: dict[str, str],
     github: GitHub,
     date: datetime,
+    cells: list[str] | None = None,
     poll_attempts: int = 12,
     poll_seconds: float = 5.0,
     sleep: Callable[[float], None] = time.sleep,
@@ -400,7 +460,8 @@ def publish(
         raise ValueError(f"unknown channel {channel!r}")
     if channel == "release" and not justification.strip():
         raise ValueError("a release publication needs a non-empty justification")
-    evidence = check_evidence(collect_assets(asset_dir))
+    collected = collect_assets(asset_dir)
+    evidence = check_evidence(collected, cells=cells)
     assets = evidence["assets"]
     # Every cell must have been built by the one run this publication was resolved
     # against: a mixed set, or wheels from another build, is refused.
@@ -421,6 +482,8 @@ def publish(
         github.create(tag=tag, target=target_sha, files=[a.path for a in ordered], notes=notes, draft=draft, prerelease=prerelease)
     else:
         print(f"release {tag} already exists; verifying it instead of publishing")
+        evidence = as_released(collected, evidence, release, tag)
+        assets = evidence["assets"]
 
     problems: list[str] = ["release not found after creation"]
     for attempt in range(poll_attempts):
@@ -467,6 +530,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--target-sha", required=True)
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--build-run-id", required=True, help="the windows-woa-build-test run that built the wheels")
+    parser.add_argument("--cells", required=True, help="space-separated labels of the cells select_cells.py chose")
     parser.add_argument("--justification", default="")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -483,6 +547,7 @@ def main(argv: list[str] | None = None) -> int:
             env=env,
             github=GitHub(args.repository),
             date=datetime.now(timezone.utc),
+            cells=args.cells.split(),
         )
     except (ValueError, RuntimeError, OSError) as err:
         print(f"::error title=github release::{err}", file=sys.stderr)

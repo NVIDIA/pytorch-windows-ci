@@ -25,8 +25,9 @@ These tests pin the properties that must survive any future edit:
     id and checked against hashes the job before published as job outputs, and
     reports travel as job outputs - see Note [Hashes travel as job outputs, files
     as artifacts] in digests.py
-  * nothing is released before every cell signed and validated, and nothing is
-    installed from the index before its bytes are checked against attestations
+  * no cell is released unless it signed and validated, one cell failing does not
+    hold back the rest, and nothing is installed from the index before its bytes
+    are checked against attestations
   * production cannot run without its dry run
 """
 
@@ -98,6 +99,15 @@ def step_named(workflow: dict, job: str, name: str) -> dict:
 
 def uses(workflow: dict, job: str, action: str) -> list[dict]:
     return [s for s in steps(workflow, job) if str(s.get("uses", "")).startswith(action)]
+
+
+def brace_expand(pattern: str) -> list[str]:
+    """`a{b,c}d` as download-artifact's minimatch reads it; fnmatch has no braces."""
+    match = re.search(r"\{([^{}]*)\}", pattern)
+    if not match:
+        return [pattern]
+    head, tail = pattern[:match.start()], pattern[match.end():]
+    return [p for alt in match.group(1).split(",") for p in brace_expand(head + alt + tail)]
 
 
 def resolve(template: str, label: str = "py313", build_run_id: str = BUILD_RUN_ID,
@@ -372,7 +382,8 @@ def test_the_publication_jobs_grant_their_stages_exactly_what_they_use(flow: dic
     assert flow["permissions"] == {"contents": "read", "actions": "read"}
     assert jobs["sign"]["permissions"] == SIGN_PERMISSIONS
     assert jobs["publish"]["permissions"] == {"contents": "write", "id-token": "write", "attestations": "read"}
-    assert "permissions" not in jobs["resolve"] and "permissions" not in jobs["verify"]
+    for name in ("resolve", "select", "verify"):
+        assert "permissions" not in jobs[name], name
 
 
 @pytest.mark.parametrize("caller", CALLERS)
@@ -565,8 +576,7 @@ def test_signing_attests_every_file_the_release_job_checks(sign: dict) -> None:
 def test_the_release_job_checks_attestations_before_releasing(publish: dict) -> None:
     names = [s.get("name") for s in steps(publish, "github-release")]
     check = "Check every signed file was attested by this run's signing job"
-    assert names.index("Download signed wheels") < names.index(check)
-    assert names.index("Download validation reports") < names.index(check)
+    assert names.index("Download signed wheels and validation reports") < names.index(check)
     assert names.index(check) < names.index("Publish and verify the GitHub Release")
     script = squash(step_named(publish, "github-release", check)["run"].replace("\\\n", " "))
     assert "oot/scripts/publish/attestations.py --asset-dir assets" in script
@@ -618,8 +628,8 @@ def test_publish_downloads_exactly_what_signing_uploads(flow: dict, publish: dic
                                                         run_id: str) -> None:
     """Including on a nightly, where the unsigned build artifacts sit in the same run."""
     sign_with = flow["jobs"]["sign"]["with"]
-    patterns = [resolve(s["with"]["pattern"], build_run_id=build_run_id, run_id=run_id)
-                for s in uses(publish, "github-release", "actions/download-artifact@")]
+    patterns = [p for s in uses(publish, "github-release", "actions/download-artifact@")
+                for p in brace_expand(resolve(s["with"]["pattern"], build_run_id=build_run_id, run_id=run_id))]
     for key in ("signed-artifact", "validation-artifact"):
         name = resolve(sign_with[key], build_run_id=build_run_id, run_id=run_id)
         assert sum(fnmatch.fnmatchcase(name, p) for p in patterns) == 1, (key, name, patterns)
@@ -654,8 +664,10 @@ def test_verify_installs_only_what_the_index_check_verified(flow: dict, publish:
 def test_every_stage_uses_the_resolved_cells_and_build_run(flow: dict) -> None:
     jobs = flow["jobs"]
     assert jobs["resolve"]["steps"][-1]["env"]["BUILD_RUN_ID"] == "${{ inputs.build-run-id }}"
-    for name in ("sign", "verify"):
-        assert jobs[name]["strategy"]["matrix"]["config"] == "${{ fromJSON(needs.resolve.outputs.cells) }}"
+    assert jobs["sign"]["strategy"]["matrix"]["config"] == "${{ fromJSON(needs.resolve.outputs.cells) }}"
+    choose = step_named(flow, "select", "Choose the cells that signed and validated")
+    assert choose["env"]["CELLS"] == "${{ needs.resolve.outputs.cells }}"
+    assert jobs["verify"]["strategy"]["matrix"]["config"] == "${{ fromJSON(needs.select.outputs.cells) }}"
     assert jobs["sign"]["with"]["build-run-id"] == "${{ needs.resolve.outputs.build-run-id }}"
     assert jobs["publish"]["with"]["build-run-id"] == "${{ needs.resolve.outputs.build-run-id }}"
 
@@ -695,19 +707,94 @@ def test_the_kitmaker_jobs_take_their_reports_as_job_outputs(publish: dict) -> N
 # --------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("signed", ["success", "failure", "skipped"])
+def test_cells_are_chosen_whatever_the_other_cells_did(flow: dict, signed: str) -> None:
+    """`needs.sign.result` is `failure` as soon as any one cell fails; see Note [One cell
+    failing does not hold back the others] in select_cells.py."""
+    job = flow["jobs"]["select"]
+    assert job["needs"] == ["resolve", "sign"]
+    assert evaluate(job["if"], {"needs.resolve.result": "success", "needs.sign.result": signed}) is True
+    assert evaluate(job["if"], {"needs.resolve.result": "failure", "needs.sign.result": signed}) is False
+
+
 @pytest.mark.parametrize("result, released", [("success", True), ("failure", False), ("skipped", False),
                                               ("cancelled", False)])
-def test_nothing_is_released_until_every_cell_signed_and_validated(flow: dict, sign: dict, result: str,
-                                                                   released: bool) -> None:
-    """`needs.sign.result` is the result of every matrix leg of `_woa-sign.yml`, validate
-    included - as long as validate runs whenever signing succeeds."""
+def test_only_the_chosen_cells_are_released(flow: dict, result: str, released: bool) -> None:
     job = flow["jobs"]["publish"]
-    assert "sign" in job["needs"]
-    assert evaluate(job["if"], {"needs.sign.result": result}) is released
+    assert "select" in job["needs"] and "sign" not in job["needs"]
+    assert evaluate(job["if"], {"needs.select.result": result, "needs.sign.result": "failure"}) is released
+    assert job["with"]["cells"] == "${{ needs.select.outputs.labels }}"
+    assert "github-release" in [j for j, spec in load(PUBLISH)["jobs"].items() if spec.get("needs") == "gate"]
+
+
+def test_a_cell_counts_as_validated_only_if_its_validate_job_succeeded(flow: dict, sign: dict) -> None:
+    """select_cells.py reads each cell's job conclusions, so validate must fail when any of
+    its checks does, and the run it asks about must be the one that signed."""
     validate = sign["jobs"]["validate"]
     assert validate["needs"] == "sign" and "if" not in validate and "continue-on-error" not in validate
     assert not any("continue-on-error" in s for s in steps(sign, "validate"))
-    assert "github-release" in [j for j, spec in load(PUBLISH)["jobs"].items() if spec.get("needs") == "gate"]
+    choose = step_named(flow, "select", "Choose the cells that signed and validated")
+    assert choose["env"]["PYTHON_VERSIONS"] == "${{ inputs.python-versions }}"
+    script = squash(choose["run"].replace("\\\n", " "))
+    assert "oot/scripts/publish/select_cells.py" in script and '--run-id "$GITHUB_RUN_ID"' in script
+    assert '--python-versions "$PYTHON_VERSIONS"' in script
+
+
+@pytest.mark.parametrize("caller", CALLERS)
+@pytest.mark.parametrize("stage", ["sign", "validate"])
+def test_the_selector_recognises_the_sign_and_validate_jobs(caller: str, flow: dict, sign: dict, stage: str) -> None:
+    """If these are renamed, every cell looks unsettled and nothing is released."""
+    import select_cells
+
+    outer = load(caller)["jobs"][CALLER_JOB[caller]]["name"]
+    name = f"{outer} / {resolve(flow['jobs']['sign']['name'])} / {sign['jobs'][stage]['name']}"
+    match = select_cells._STAGE_JOB.match(name)
+    assert match and match.groups() == ("py313", stage), name
+
+
+@pytest.mark.parametrize("build_run_id, run_id", RUN_PAIRS)
+def test_the_release_job_keeps_only_the_chosen_cells(flow: dict, publish: dict, build_run_id: str,
+                                                      run_id: str) -> None:
+    """github_release.py then refuses evidence from any other cell; a cell left out still
+    uploads a validation report, which must not reach the release set.
+
+    One download for both kinds: download-artifact extracts a lone matching artifact
+    without its directory, which would leave a single cell's wheels where the step
+    below cannot tell which cell they came from."""
+    names = [s.get("name") for s in steps(publish, "github-release")]
+    keep = "Keep only the cells chosen for release"
+    check = "Check every signed file was attested by this run's signing job"
+    release = "Publish and verify the GitHub Release"
+    (download,) = uses(publish, "github-release", "actions/download-artifact@")
+    assert download["with"]["path"] == "downloads" and str(download["with"]["merge-multiple"]).lower() == "false"
+    assert names.index(download["name"]) < names.index(keep) < names.index(check) < names.index(release)
+
+    step = step_named(publish, "github-release", keep)
+    assert step["env"] == {"CELLS": "${{ inputs.cells }}"}
+    assert "for dir in downloads/*; do" in step["run"] and '! -d "$dir"' in step["run"]
+    assert 'mv "$dir" "assets/$name"' in step["run"]
+    (pattern,) = re.findall(r'=~ (\^\S+\$) \]\]', step["run"])
+    pattern = pattern.replace("${GITHUB_RUN_ID}", run_id)
+    for key in ("signed-artifact", "validation-artifact"):
+        artifact = resolve(flow["jobs"]["sign"]["with"][key], label="py314t", build_run_id=build_run_id, run_id=run_id)
+        match = re.match(pattern, artifact)
+        assert match and match.group(1) == "py314t", (key, artifact, pattern)
+
+    publish_step = step_named(publish, "github-release", release)
+    assert publish_step["env"]["CELLS"] == "${{ inputs.cells }}"
+    assert '--cells "$CELLS"' in publish_step["run"]
+
+
+def test_verify_runs_only_for_the_cells_the_release_carries(flow: dict, publish: dict, verify: dict) -> None:
+    """See Note [A cell cannot join its release late] in github_release.py."""
+    assert on(publish)["workflow_call"]["outputs"]["released-cells"]["value"] == "${{ jobs.github-release.outputs.cells }}"
+    assert publish["jobs"]["github-release"]["outputs"]["cells"] == "${{ steps.publish.outputs.cells }}"
+    assert 'echo "cells=$(jq -c .cells report/release-report.json)"' in step_named(
+        publish, "github-release", "Publish and verify the GitHub Release")["run"]
+    assert flow["jobs"]["verify"]["with"]["released-cells"] == "${{ needs.publish.outputs.released-cells }}"
+    assert on(verify)["workflow_call"]["inputs"]["released-cells"]["required"] is True
+    assert squash(verify["jobs"]["verify"]["if"]) == \
+        "${{ contains(fromJSON(inputs.released-cells), inputs.python-label) }}"
 
 
 def test_production_requires_its_dry_run(publish: dict) -> None:
@@ -753,7 +840,7 @@ def test_third_party_actions_are_pinned_to_a_commit(name: str) -> None:
 
 
 # --------------------------------------------------------------------------
-# The library the workflows drive.
+# The library the workflows drive, and what must stay out of it.
 # --------------------------------------------------------------------------
 
 

@@ -373,11 +373,11 @@ class FakeGitHub:
         self.release = remote_release(local, tag=tag, draft=draft, prerelease=prerelease)
 
 
-def run_publish(tmp_path: Path, github, channel="nightly", justification="", build_run_id="900"):
+def run_publish(tmp_path: Path, github, channel="nightly", justification="", build_run_id="900", cells=None):
     return gr.publish(asset_dir=tmp_path, channel=channel, repository=REPO, target_sha="c" * 40, run_id="42",
                       build_run_id=build_run_id, justification=justification,
                       env={"GITHUB_REPOSITORY": REPO, "GITHUB_RUN_ID": "42"},
-                      github=github, date=DATE, sleep=lambda _: None)
+                      github=github, date=DATE, cells=cells, sleep=lambda _: None)
 
 
 def test_publish_creates_then_verifies(tmp_path: Path) -> None:
@@ -435,3 +435,62 @@ def test_a_release_needs_a_justification(tmp_path: Path) -> None:
     write_cell(tmp_path)
     with pytest.raises(ValueError, match="justification"):
         run_publish(tmp_path, FakeGitHub(), channel="release", justification="  ")
+
+
+# -- the cells chosen for release -------------------------------------------
+
+
+def test_check_evidence_accepts_exactly_the_chosen_cells(tmp_path: Path) -> None:
+    write_cell(tmp_path / "py312", "py312")
+    write_cell(tmp_path / "py313", "py313")
+    assert gr.check_evidence(gr.collect_assets(tmp_path), cells=["py313", "py312"])["cells"] == ["py312", "py313"]
+
+
+def test_evidence_from_a_cell_left_out_is_refused(tmp_path: Path) -> None:
+    """An artifact posing as a chosen cell cannot carry in one select_cells.py left out."""
+    write_cell(tmp_path / "py313", "py313")
+    write_cell(tmp_path / "py313" / "smuggled", "py314t")
+    with pytest.raises(ValueError, match=r"evidence from cells not chosen for release: \['py314t'\]"):
+        gr.check_evidence(gr.collect_assets(tmp_path), cells=["py313"])
+
+
+def test_a_chosen_cell_without_evidence_is_refused(tmp_path: Path) -> None:
+    write_cell(tmp_path, "py313")
+    with pytest.raises(ValueError, match=r"cells chosen for release have no evidence: \['py312'\]"):
+        gr.check_evidence(gr.collect_assets(tmp_path), cells=["py312", "py313"])
+
+
+def test_an_empty_choice_is_refused(tmp_path: Path) -> None:
+    write_cell(tmp_path, "py313")
+    with pytest.raises(ValueError, match="no cells were chosen for release"):
+        gr.check_evidence(gr.collect_assets(tmp_path), cells=[])
+
+
+def existing_release(directory: Path, tag: str = "woa-nightly-20260928-r42") -> dict:
+    """The release an earlier attempt published from the cells under `directory`."""
+    return remote_release(gr.check_evidence(gr.collect_assets(directory))["assets"], tag=tag)
+
+
+def test_a_cell_that_passes_on_a_rerun_stays_out_of_the_release_already_published(tmp_path: Path, capsys) -> None:
+    """See Note [A cell cannot join its release late]. py312 is the lowest cell, so the
+    shared abi3 wheel it brings would otherwise displace the copy the release holds."""
+    write_cell(tmp_path / "py313", "py313", abi3=("torchaudio",))
+    github = FakeGitHub(existing_release(tmp_path / "py313"))
+    write_cell(tmp_path / "py312", "py312", abi3=("torchaudio",))
+    report = run_publish(tmp_path, github, cells=["py312", "py313"])
+    assert github.created is None
+    assert report["cells"] == ["py313"]
+    audio = next(a for a in report["assets"] if a["name"] == abi3_name("torchaudio"))
+    assert audio["sha256"] == sha(b"torchaudio py313 signed")
+    assert {a["name"] for a in report["assets"]} == {a["name"] for a in github.release["assets"]}
+    assert "['py312'] passed after release woa-nightly-20260928-r42 was published without them" in capsys.readouterr().out
+
+
+def test_a_release_holding_a_cell_this_attempt_left_out_is_refused(tmp_path: Path) -> None:
+    for cell in ("py312", "py313"):
+        write_cell(tmp_path / "earlier" / cell, cell)
+    github = FakeGitHub(existing_release(tmp_path / "earlier"))
+    write_cell(tmp_path / "now", "py313")
+    with pytest.raises(ValueError, match=r"already exists with cells \['py312', 'py313'\], but this attempt chose \['py313'\]"):
+        run_publish(tmp_path / "now", github, cells=["py313"])
+    assert github.created is None

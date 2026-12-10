@@ -44,6 +44,10 @@ on:
         description: "JSON {filename: sha256} of every published wheel, as index-check verified it."
         type: string
         required: true
+      released-cells:
+        description: "JSON list of the cells the GitHub Release carries. Any other cell is skipped."
+        type: string
+        required: true
 
 permissions:
   contents: read
@@ -51,6 +55,7 @@ permissions:
 jobs:
   verify:
     name: verify
+    if: ${{ contains(fromJSON(inputs.released-cells), inputs.python-label) }}
     runs-on:
       - ${{ inputs.runner-base }}
     timeout-minutes: 90

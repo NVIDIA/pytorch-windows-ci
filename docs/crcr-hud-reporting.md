@@ -76,7 +76,9 @@ they diverge, it is forced by the WoA matrix:
 1. **One row for the whole Python axis.** The reporting jobs are plain jobs
    rather than matrices. Each passes every enabled cell name to
    `resolve_cell_conclusion.py --cell` and takes the worst outcome, so one
-   Python version failing to build cannot leave a green build row.
+   Python version failing to build cannot leave a green build row. That holds
+   for the test row across [test tiers](woa-ci.md#test-tiers) too: a failing
+   smoke-tier cell turns it red just as a failing full-tier shard does.
 2. **Counts are summed per cell, not unioned.** `build_test_results.py
    --group-regex` splits the downloaded shards back out by Python label and
    scans each cell separately before summing. This matters because the cells
@@ -85,7 +87,11 @@ they diverge, it is forced by the WoA matrix:
    number of cells. Failing tests are tagged with their cell (`py313:
    test_foo::test_bar`) so a test that fails on one version and passes on
    another stays attributable and is not cancelled out. It is a no-op while
-   only one cell is enabled, and correct the moment a second one is.
+   only one cell is enabled, and correct the moment a second one is. Only
+   full-tier cells (`FULL_TEST_LABELS`) contribute counts: smoke-tier cells
+   upload `-arm64-smoke-` archives that the `-arm64-shard*` download glob does
+   not match, and `--expected-groups` counts full-tier cells only. A run
+   narrowed to smoke-tier versions sends its conclusion with no counts.
 3. **Expected shard count.** RTX derives it from the Jobs API (`matched-jobs`).
    WoA cannot: `_woa-test.yml` fans out through a `setup` job that GitHub names
    `<cell> / shard plan`, which carries the same prefix the shards do, so
@@ -94,13 +100,14 @@ they diverge, it is forced by the WoA matrix:
    what drives the fanout. Because one row spans several cells,
    `--expected-groups` carries what the shard tally cannot see: a whole Python
    cell that left no reports at all.
-4. **Enabled-cell coupling.** WoA's matrix currently has all but one Python
-   cell commented out. A commented-out matrix entry produces no job at all —
+4. **Enabled-cell coupling.** A commented-out matrix entry produces no job at all —
    not even a skipped one — so the workflow-level `PYTHON_LABELS` must list
    exactly the enabled cells. The two fail in opposite, both-safe directions: a
    label listed but not enabled fails the reporting job loudly, while a cell
    enabled but not listed is silently left out of its HUD row. Re-enabling a
-   cell means editing both, in the same commit.
+   cell means editing both, in the same commit. `FULL_TEST_LABELS` couples to
+   the cells' `tier` fields the same way; lint's workflow-contract tests check
+   both pairs.
 5. **Wheel date.** WoA stamps wheels `devYYYYMMDD` from a `nightly-date` taken
    from the nightly release commit rather than today's clock, so a re-run
    rebuilds the same version — the same reasoning as the SHA pin below. RTX has

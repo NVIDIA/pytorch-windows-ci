@@ -135,7 +135,7 @@ class TestResolveCells:
     versions, so the row has to carry the worst outcome across them.
     """
 
-    CELLS = [f"woa-{label}-cu134-build" for label in ("py311", "py312", "py313")]
+    CELLS = [f"woa-{label}-cu135-build" for label in ("py311", "py312", "py313")]
 
     def _cells(self, *conclusions: str) -> list[dict]:
         return [
@@ -178,7 +178,7 @@ class TestResolveCells:
         # row would quietly stop covering that version.
         jobs = self._cells("success", "success", "success")
         with pytest.raises(LookupError, match="no job matched cell"):
-            rcc.resolve_cells(jobs, [*self.CELLS, "woa-py999-cu134-build"])
+            rcc.resolve_cells(jobs, [*self.CELLS, "woa-py999-cu135-build"])
 
     def test_single_cell_behaves_like_resolve_cell(self) -> None:
         jobs = _shards(TEST_CELL, "success", "failure")

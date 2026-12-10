@@ -6,15 +6,15 @@ SPDX-License-Identifier: MIT
 # Building PyTorch on Windows ARM64 with CUDA
 
 This guide builds and repacks a CUDA-enabled PyTorch wheel on native Windows
-ARM64 using Visual Studio 2026, ARM64 Python, CUDA 13.4, cuDNN, APL, and libuv.
+ARM64 using Visual Studio 2026, ARM64 Python, CUDA 13.5, cuDNN, APL, and libuv.
 
 ## 1. Install dependencies
 
 - Visual Studio 2026 Build Tools with the C++ workload, Windows SDK, and ARM64 tools.
 - Native ARM64 Python supported by the PyTorch revision being built; do not use
   x64-emulated Python.
-- CUDA Toolkit 13.4 at `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.4`.
-- cuDNN 9.26 at `C:\Program Files\NVIDIA\CUDNN\v9.26`.
+- CUDA Toolkit 13.5 at `C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5`.
+- cuDNN 9.28 at `C:\Program Files\NVIDIA\CUDNN\v9.28`.
 - Arm Performance Libraries, for example `C:\DevToolKit\APL\armpl_26.01`.
 - vcpkg libuv at `C:\DevToolKit\vcpkg\packages\libuv_arm64-windows`.
 - CMake, Ninja, and Git.
@@ -123,8 +123,8 @@ discovery behavior can be fixed. It also sets the internal Toolkit root values
 so `FindCUDA.cmake` does not clear the ARM64 library overrides on first configure.
 
 ```powershell
-$cuda = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.4'
-$cudnn = 'C:\Program Files\NVIDIA\CUDNN\v9.26'
+$cuda = 'C:\Program Files\NVIDIA GPU Computing Toolkit\CUDA\v13.5'
+$cudnn = 'C:\Program Files\NVIDIA\CUDNN\v9.28'
 $apl = 'C:\DevToolKit\APL\armpl_26.01'
 $libuv = 'C:\DevToolKit\vcpkg\packages\libuv_arm64-windows'
 $cupti = "$cuda\extras\CUPTI\lib\arm64"
@@ -186,7 +186,7 @@ $env:CMAKE_GENERATOR = 'Ninja'
 Remove-Item Env:CMAKE_CUDA_ARCHITECTURES -ErrorAction SilentlyContinue
 Remove-Item Env:CUDAARCHS -ErrorAction SilentlyContinue
 
-$env:CUDA_VERSION = '13.4'
+$env:CUDA_VERSION = '13.5'
 $env:CUDA_PATH = $cuda
 $env:CUDA_HOME = $cuda
 $env:CUDAToolkit_ROOT = $cuda
@@ -195,8 +195,8 @@ $env:CMAKE_CUDA_COMPILER = "$cuda\bin\nvcc.exe"
 $env:PATH = "$cuda\bin;$env:PATH"
 
 $env:CUDNN_ROOT_DIR = $cudnn
-$env:CUDNN_INCLUDE_DIR = "$cudnn\include\13.4"
-$env:CUDNN_LIB_DIR = "$cudnn\lib\13.4\arm64"
+$env:CUDNN_INCLUDE_DIR = "$cudnn\include\13.5"
+$env:CUDNN_LIB_DIR = "$cudnn\lib\13.5\arm64"
 
 $env:BLAS = 'APL'
 $env:USE_LAPACK = '1'
@@ -283,7 +283,7 @@ $dllDirs = @(
     "$cuda\bin\arm64"
     "$cuda\extras\CUPTI\bin\arm64"
     "$cuda\extras\CUPTI\lib\arm64"
-    "$cudnn\bin\13.4\arm64"
+    "$cudnn\bin\13.5\arm64"
     "$apl\bin"
     "$libuv\bin"
 ) | Where-Object { Test-Path -LiteralPath $_ }
@@ -358,6 +358,6 @@ prints a number.
 | --- | --- | --- |
 | `cl.exe` targets x64 | Wrong Visual Studio target environment | Reopen the shell and activate the ARM64 developer environment. |
 | `warning LNK4272` or CUDA/Kineto unresolved symbols | An x64 import library was cached | Delete `build`, use the complete override list, and confirm no required cache entry points to `lib/x64`. |
-| CMake cannot find cuDNN | Incorrect versioned cuDNN path | Use `include\13.4` and `lib\13.4\arm64`. |
+| CMake cannot find cuDNN | Incorrect versioned cuDNN path | Use `include\13.5` and `lib\13.5\arm64`. |
 | Import fails with a missing DLL | The DLL was omitted during repacking | Add its ARM64 directory to `$dllDirs` and repack. Never use an x64 DLL. |
 | Feature flag is ignored | Stale CMake cache | Delete `build` and rebuild. |

@@ -43,8 +43,8 @@ win-rtx-py312-cu132 / test (sm120)   win-rtx-py312-cu134 / test (sm120)   win-rt
 **WoA — two rows**, however many Python cells are enabled:
 
 ```
-win-woa-arm64-cu134 / build
-win-woa-arm64-cu134 / test (arm64)
+win-woa-arm64-cu135 / build
+win-woa-arm64-cu135 / test (arm64)
 ```
 
 Build rows carry a conclusion only; test rows also carry

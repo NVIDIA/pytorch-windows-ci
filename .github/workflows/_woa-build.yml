@@ -7,7 +7,7 @@ name: _woa-build
 # `_rtx-build.yml`, driven by the PowerShell build library under
 # `tools/woa-build/**`.
 #
-# One invocation builds ONE Python cell for CTK 13.4 and produces the full P0
+# One invocation builds ONE Python cell for CTK 13.5 and produces the full P0
 # set of wheels:
 #     torch (vanilla) -> torch (cuda_embed; its CUDA DLLs come from the nvidia-* wheels)
 #       -> torchaudio -> torchvision
@@ -18,7 +18,7 @@ name: _woa-build
 # shard) yet never blocks the torch wheel or the other python cells (fail-fast:false).
 #
 # Runners: a single PERSISTENT, shared arm64 pool tagged `woa-arm64` (no runner
-# image, no per-pipeline CTK update). Every runner has MSVC arm64, CUDA 13.4 +
+# image, no per-pipeline CTK update). Every runner has MSVC arm64, CUDA 13.5 +
 # cuDNN and the clean ARM64 CPython interpreters (py311..py314 plus free-threaded
 # py314t) preinstalled - but NO pre-built venvs. `woa-preflight-build` verifies the
 # toolchain paths, `woa-create-venv` builds a FRESH throwaway venv for this job from
@@ -54,10 +54,10 @@ on:
         type: string
         required: true
       cuda-version:
-        description: "CUDA toolkit version in dotted form (13.4). Exposed as CUDA_VERSION."
+        description: "CUDA toolkit version in dotted form (13.5). Exposed as CUDA_VERSION."
         type: string
         required: false
-        default: "13.4"
+        default: "13.5"
       cuda-arch-list:
         description: "TORCH_CUDA_ARCH_LIST for the arm64 wheel."
         type: string
@@ -110,10 +110,10 @@ on:
         description: >
           CUDA runner label for `cross-build`. The Job Query Service keys its image
           profile on `<cuda label>-<python label>`, so this must differ from the
-          x86 builds' `cu134` to select the WoA cross image.
+          x86 builds' `cu135` to select the WoA cross image.
         type: string
         required: false
-        default: "cu134-woa"
+        default: "cu135-woa"
 
       # ---- matrix subset filter (see _rtx-build.yml rationale) ---------------
       python-versions:
@@ -140,7 +140,7 @@ jobs:
     env:
       BUILD_ENVIRONMENT: ${{ inputs.build-environment }}
       TORCH_CUDA_ARCH_LIST: ${{ inputs.cuda-arch-list }}
-      # Extension (torchaudio/torchvision) arch for the ctk134_py313 build variant.
+      # Extension (torchaudio/torchvision) arch for the ctk135_py313 build variant.
       # The cpp_extension arch allowlist rejects the 'f' family suffix, so
       # the torch list stays suffix-free (explicit 12.1, not 12.0f); the CMAKE arch
       # list uses the compact family form (89 Ada, 103a, 120f covers 12.0/12.1).
@@ -161,8 +161,8 @@ jobs:
       # ---- WoA preinstall contract (single-drive C: runners; see docs/woa-ci-plan.md) ----
       # Expected install paths on every woa-arm64 runner: CTK/cuDNN under
       # C:\Program Files\NVIDIA, tools/vcpkg/APL under C:\DevToolKit.
-      WOA_CUDA_PATH: 'C:\Program Files\NVIDIA\CUDA\v13.4'
-      WOA_CUDNN_ROOT: 'C:\Program Files\NVIDIA\CUDNN\v9.26'
+      WOA_CUDA_PATH: 'C:\Program Files\NVIDIA\CUDA\v13.5'
+      WOA_CUDNN_ROOT: 'C:\Program Files\NVIDIA\CUDNN\v9.28'
       # arm64 MSVC entry point verified by woa-preflight-build (fail fast if absent).
       # VS 2026 BuildTools: install root is major version 18, outside the '(x86)' prefix.
       WOA_VCVARS_BAT: 'C:\Program Files\Microsoft Visual Studio\18\BuildTools\VC\Auxiliary\Build\vcvarsarm64.bat'

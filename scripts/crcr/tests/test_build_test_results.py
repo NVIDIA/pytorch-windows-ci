@@ -75,6 +75,52 @@ class TestFindShardDirs:
     def test_missing_root_yields_nothing(self, tmp_path: Path) -> None:
         assert btr.find_shard_dirs(tmp_path / "absent") == {}
 
+    def test_keeps_each_shards_newest_attempt(self, tmp_path: Path) -> None:
+        for name in ("cell-shard1-17-1", "cell-shard1-17-2", "cell-shard2-17-1"):
+            _write_shard(tmp_path, name, _suite(_passing("a")))
+
+        assert sorted(btr.find_shard_dirs(tmp_path)) == [
+            "cell-shard1-17-2",
+            "cell-shard2-17-1",
+        ]
+
+
+class TestReRuns:
+    """A re-run attempt's reports sit next to the earlier attempt's."""
+
+    def test_partial_rerun_counts_every_shard_once(self, tmp_path: Path) -> None:
+        # "Re-run failed jobs": shard 2 failed on attempt 1 and passed on 2;
+        # shard 1 was carried over and only has its attempt-1 reports.
+        _write_shard(tmp_path, "cell-shard1-17-1", _suite(_passing("a")))
+        _write_shard(tmp_path, "cell-shard2-17-1", _suite(_failing("b"), failures=1))
+        _write_shard(tmp_path, "cell-shard2-17-2", _suite(_passing("b")))
+
+        results = btr.collect_cell(btr.find_shard_dirs(tmp_path), expected_shards=2)
+
+        assert (results.shards, results.missing_shards) == (2, 0)
+        assert results.failed == 0
+        assert results.conclusion == "success"
+
+    def test_full_rerun_does_not_resurrect_fixed_failures(self, tmp_path: Path) -> None:
+        _write_shard(tmp_path, "cell-shard1-17-1", _suite(_failing("a"), failures=1))
+        _write_shard(tmp_path, "cell-shard2-17-1", _suite(_passing("b")))
+        _write_shard(tmp_path, "cell-shard1-17-2", _suite(_passing("a")))
+        _write_shard(tmp_path, "cell-shard2-17-2", _suite(_passing("b")))
+
+        results = btr.collect_cell(btr.find_shard_dirs(tmp_path), expected_shards=2)
+
+        assert results.failed == 0
+        assert results.conclusion == "success"
+
+    def test_a_failure_on_the_newest_attempt_still_fails(self, tmp_path: Path) -> None:
+        _write_shard(tmp_path, "cell-shard1-17-1", _suite(_passing("a")))
+        _write_shard(tmp_path, "cell-shard1-17-2", _suite(_failing("a"), failures=1))
+
+        results = btr.collect_cell(btr.find_shard_dirs(tmp_path), expected_shards=1)
+
+        assert results.failing_tests
+        assert results.conclusion == "failure"
+
 
 class TestCollectCell:
     def test_unions_counts_across_shards(self, tmp_path: Path) -> None:

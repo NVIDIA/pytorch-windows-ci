@@ -260,7 +260,11 @@ jobs:
       pytorch-ref: ${{ needs.prep.outputs.pytorch-ref }}
       # Must match the `wheel-artifact:` value passed to the paired test
       # call below so the test job picks up exactly this build's wheel.
-      wheel-artifact: ${{ matrix.config.build_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # No run_attempt in the name: "Re-run failed jobs" bumps run_attempt but does NOT
+      # re-run this already-succeeded build, so the wheel must keep a stable name (scoped
+      # to run_id only) that the re-running test cell can still resolve. The build upload
+      # uses overwrite:true so a full "Re-run all jobs" (build re-runs) replaces it cleanly.
+      wheel-artifact: ${{ matrix.config.build_name }}-${{ github.run_id }}
       # Forward the caller's subset filters; the reusable workflow's
       # job-level `if:` evaluates them. Empty string = no filter.
       python-versions: ${{ inputs.python-versions }}
@@ -287,7 +291,9 @@ jobs:
       arch-name: ${{ matrix.arch.name }}
       build-environment: win-rtx-${{ matrix.arch.name }}
       test-config: "default"
-      wheel-artifact: ${{ matrix.config.build_name }}-${{ github.run_id }}-${{ github.run_attempt }}
+      # Stable across attempts (no run_attempt) so a test-only re-run still downloads the
+      # wheel the build produced on the original attempt.
+      wheel-artifact: ${{ matrix.config.build_name }}-${{ github.run_id }}
       # Forward the caller's subset filters; the reusable workflow's
       # job-level `if:` evaluates them. Empty string = no filter.
       python-versions: ${{ inputs.python-versions }}
@@ -515,8 +521,12 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY"
 
       # Scoped to this cell's own five shards: the artifact name embeds the
-      # build-environment, python/cuda labels, arch and run attempt, so the
+      # build-environment, python/cuda labels, arch and run id, so the
       # pattern cannot pick up a sibling cell's reports.
+      #
+      # Every attempt of the run matches. After "Re-run failed jobs" the shards
+      # that were not re-run only have attempt-1 reports, and the summariser
+      # keeps each shard's newest attempt, so a re-run shard counts once.
       #
       # `continue-on-error` here does not mask an undelivered callback - that
       # rule applies to the callback step, which is left bare below. A cell whose
@@ -530,7 +540,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: test-reports-win-rtx-${{ matrix.arch.name }}-${{ matrix.config.python.label }}-${{ matrix.config.cuda.label }}-${{ matrix.arch.name }}-shard*-${{ github.run_id }}-${{ github.run_attempt }}
+          pattern: test-reports-win-rtx-${{ matrix.arch.name }}-${{ matrix.config.python.label }}-${{ matrix.config.cuda.label }}-${{ matrix.arch.name }}-shard*-${{ github.run_id }}-*
           path: cell-reports
 
       # `--expected-shards` is the number of shard jobs the Jobs API reported

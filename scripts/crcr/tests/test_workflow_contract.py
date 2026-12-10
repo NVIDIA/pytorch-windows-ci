@@ -15,10 +15,15 @@ from __future__ import annotations
 
 import fnmatch
 import re
+import sys
 from pathlib import Path
 
 import pytest
 import yaml
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "test-summary"))
+
+import parse_failures  # noqa: E402
 
 WORKFLOWS = Path(__file__).resolve().parents[3] / ".github" / "workflows"
 
@@ -122,7 +127,9 @@ def test_woa_shard_count_comes_from_prep():
 # --------------------------------------------------------------------------
 
 
-def woa_artifact_names(labels: list[str], shards: int) -> list[str]:
+def woa_artifact_names(
+    labels: list[str], shards: int, attempt: str = RUN_ATTEMPT
+) -> list[str]:
     template = upload_artifact_template("_woa-test.yml")
     wf = load("windows-woa-build-test.yml")
     build_env = wf["jobs"]["test"]["with"]["build-environment"]
@@ -134,7 +141,7 @@ def woa_artifact_names(labels: list[str], shards: int) -> list[str]:
                 "inputs.python-label": label,
                 "matrix.shard": str(shard),
                 "github.run_id": RUN_ID,
-                "github.run_attempt": RUN_ATTEMPT,
+                "github.run_attempt": attempt,
             },
         )
         for label in labels
@@ -163,7 +170,7 @@ def test_woa_download_pattern_matches_every_shard_upload():
         )
 
 
-def test_woa_download_pattern_excludes_other_runs_and_attempts():
+def test_woa_download_pattern_excludes_other_runs():
     """The pattern is the only thing keeping a sibling run's reports out."""
     download = woa_reporting_step("download")
     pattern = substitute(
@@ -183,6 +190,19 @@ def test_woa_download_pattern_excludes_other_runs_and_attempts():
         },
     )
     assert not fnmatch.fnmatch(foreign, pattern)
+
+
+def test_woa_download_pattern_matches_earlier_attempts():
+    """After "Re-run failed jobs" the carried-over shards only have attempt-1 reports."""
+    download = woa_reporting_step("download")
+    pattern = substitute(
+        str(download["with"]["pattern"]),
+        {"github.run_id": RUN_ID, "github.run_attempt": RUN_ATTEMPT},
+    )
+    for name in woa_artifact_names(["py313"], shards=4, attempt="1"):
+        assert fnmatch.fnmatch(name, pattern), (
+            f"re-run would not download carried-over {name!r}\n  pattern: {pattern!r}"
+        )
 
 
 def test_woa_group_regex_recovers_the_python_label():
@@ -232,7 +252,9 @@ def rtx_cells() -> list[tuple[dict, dict]]:
     return [(c, a) for c in matrix["config"] for a in matrix["arch"]]
 
 
-def rtx_artifact_name(config: dict, arch: dict, shard: int) -> str:
+def rtx_artifact_name(
+    config: dict, arch: dict, shard: int, attempt: str = RUN_ATTEMPT
+) -> str:
     template = upload_artifact_template("_rtx-test.yml")
     wf = load("windows-rtx-build-test.yml")
     build_env = substitute(
@@ -248,7 +270,7 @@ def rtx_artifact_name(config: dict, arch: dict, shard: int) -> str:
             "inputs.arch-name": arch["name"],
             "matrix.shard": str(shard),
             "github.run_id": RUN_ID,
-            "github.run_attempt": RUN_ATTEMPT,
+            "github.run_attempt": attempt,
         },
     )
 
@@ -278,6 +300,37 @@ def test_rtx_download_pattern_matches_its_own_shards(config, arch):
         assert fnmatch.fnmatch(name, pattern), (
             f"cell would not download its own {name!r}\n  pattern: {pattern!r}"
         )
+
+
+@pytest.mark.parametrize("config,arch", rtx_cells())
+def test_rtx_download_pattern_matches_earlier_attempts(config, arch):
+    """After "Re-run failed jobs" the carried-over shards only have attempt-1 reports."""
+    pattern = rtx_download_pattern(config, arch)
+    for shard in range(1, 6):
+        name = rtx_artifact_name(config, arch, shard, attempt="1")
+        assert fnmatch.fnmatch(name, pattern), (
+            f"re-run would not download carried-over {name!r}\n  pattern: {pattern!r}"
+        )
+
+
+def test_summariser_reads_the_attempt_off_every_upload_name():
+    """Both attempts of a re-run shard are downloaded; the summariser must keep one.
+
+    `latest_attempts` recognises the attempt by the names' trailing
+    `-<run>-<attempt>`. If an upload name stopped ending that way, both
+    attempts would be counted and a fixed failure would come back.
+    """
+    config, arch = rtx_cells()[0]
+    pairs = [
+        (rtx_artifact_name(config, arch, 1, "1"), rtx_artifact_name(config, arch, 1, "2")),
+        (
+            woa_artifact_names(["py313"], shards=1, attempt="1")[0],
+            woa_artifact_names(["py313"], shards=1, attempt="2")[0],
+        ),
+    ]
+    for older, newer in pairs:
+        kept = parse_failures.latest_attempts({older: Path(older), newer: Path(newer)})
+        assert list(kept) == [newer], f"{older!r} and {newer!r} were not collapsed"
 
 
 def test_rtx_download_patterns_do_not_cross_cells():

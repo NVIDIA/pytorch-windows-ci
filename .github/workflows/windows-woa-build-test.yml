@@ -562,7 +562,9 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY"
 
       # Every Python version's shards, since they all feed the one row. The
-      # run id and attempt keep a sibling run's reports out.
+      # run id keeps a sibling run's reports out. Every attempt matches: after
+      # "Re-run failed jobs" the shards that were not re-run only have
+      # attempt-1 reports, and the summariser keeps each shard's newest attempt.
       #
       # `continue-on-error` here does not mask an undelivered callback - that
       # rule applies to the callback step, which is left bare below. Shards that died
@@ -575,7 +577,7 @@ jobs:
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
-          pattern: test-reports-win-woa-arm64-*-arm64-shard*-${{ github.run_id }}-${{ github.run_attempt }}
+          pattern: test-reports-win-woa-arm64-*-arm64-shard*-${{ github.run_id }}-*
           path: cell-reports
 
       # `--group-regex` splits the downloaded shards back out by Python label

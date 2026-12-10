@@ -67,6 +67,17 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
         reason="needs triton-windows",
         tests=("TestPersistentReductionLanesCUDA",),
     ),
+    "inductor/test_mmdecomp": Entry(
+        reason=(
+            "needs triton-windows: added by pytorch/pytorch#201846 without the "
+            "skipUnless(has_triton()) guard the other TestDecomp compile tests have"
+        ),
+        tests=(
+            "TestDecompCUDA::test_addmm_zero_beta_drops_nan_bias",
+            "TestDecompCUDA::test_zero_alpha_nan_matrix_matches_eager",
+            "TestDecompCUDA::test_zero_beta_fp16_alpha_overflow",
+        ),
+    ),
     "test_fake_tensor": Entry(
         reason=(
             "test_module_to: fix in https://github.com/pytorch/pytorch/pull/184976, "

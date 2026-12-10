@@ -249,26 +249,17 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
         reason="does not import on Python 3.15: it calls SourceFileLoader.load_module(), which 3.15 removed",
         python=("py315", "py315t"),
     ),
-    "test_datapipe": (
-        Entry(
-            reason=(
-                "dill fails on Python 3.15; re-enable with dill 0.4.2 "
-                "(https://github.com/uqfoundation/dill/pull/755, https://github.com/uqfoundation/dill/issues/855)"
-            ),
-            python=("py315", "py315t"),
-            tests=(
-                "TestFunctionalIterDataPipe::test_serializable_with_dill",
-                "TestFunctionalMapDataPipe::test_serializable_with_dill",
-                "TestSerialization::test_spawn_lambdas_iter",
-            ),
+    "test_datapipe": Entry(
+        reason=(
+            "dill 0.4.1 reads code.co_lnotab, which Python 3.15 removed; re-enable with dill 0.4.2 "
+            "(https://github.com/uqfoundation/dill/pull/755, https://github.com/uqfoundation/dill/issues/855)"
         ),
-        Entry(
-            reason=(
-                "hangs on Python 3.15 until the shard watchdog fires; investigation required. Related dill fix: "
-                "https://github.com/uqfoundation/dill/pull/755, https://github.com/uqfoundation/dill/issues/855"
-            ),
-            python=("py315", "py315t"),
-            tests=("TestSerialization::test_spawn_lambdas_map",),
+        python=("py315", "py315t"),
+        tests=(
+            "TestFunctionalIterDataPipe::test_serializable_with_dill",
+            "TestFunctionalMapDataPipe::test_serializable_with_dill",
+            "TestSerialization::test_spawn_lambdas_iter",
+            "TestSerialization::test_spawn_lambdas_map",
         ),
     ),
 }

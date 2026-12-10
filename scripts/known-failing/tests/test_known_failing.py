@@ -258,8 +258,63 @@ def test_validate_skips_files_for_other_cuda_variants(tmp_path):
     assert kf.main(["--job", "x86", "--cuda", "cu134", "--validate", root], entries=ents) == 2
 
 
+_PY = {
+    "every": _e(tests=("TestA::test_x",)),
+    "only_py315": _e(python=("py315", "py315t"), tests=("TestB::test_y",)),
+}
+
+
+def test_python_narrows_per_test_entries(capsys):
+    assert _run(_PY, "woa", "--python", "py313", "--deselect-args") == 0
+    assert capsys.readouterr().out.strip() == "--deselect=test/every.py::TestA::test_x"
+    assert _run(_PY, "woa", "--python", "py315t", "--deselect-args") == 0
+    assert capsys.readouterr().out.strip() == (
+        "--deselect=test/every.py::TestA::test_x --deselect=test/only_py315.py::TestB::test_y"
+    )
+
+
+def test_no_python_flag_applies_every_entry(capsys):
+    assert _run(_PY, "woa", "--deselect-args") == 0
+    assert capsys.readouterr().out.strip() == (
+        "--deselect=test/every.py::TestA::test_x --deselect=test/only_py315.py::TestB::test_y"
+    )
+
+
+def test_python_and_cuda_filters_combine():
+    ents = {"f": _e(cuda=("cu134",), python=("py315",))}
+    assert kf.names_for("x86", ents, "cu134", "py315") == ["f"]
+    assert kf.names_for("x86", ents, "cu132", "py315") == []
+    assert kf.names_for("x86", ents, "cu134", "py313") == []
+
+
+def test_a_whole_file_entry_may_sit_beside_another_python():
+    ents = {"f": (_e(python=("py315",)), _e(python=("py313",), tests=("TestA::test_x",)))}
+    assert kf.names_for("woa", ents, python="py315") == ["f"]
+    assert kf.names_for("woa", ents, python="py313") == []
+
+
+def test_rejects_an_unknown_python_variant():
+    with pytest.raises(ValueError, match="python must be a non-empty subset"):
+        kf.names_for("woa", {"f": _e(python=("py27",))})
+    with pytest.raises(ValueError, match="python must be a non-empty subset"):
+        kf.names_for("woa", {"f": _e(python=())})
+
+
+def test_cli_rejects_an_unknown_python_variant():
+    with pytest.raises(SystemExit):
+        _run(_PY, "woa", "--python", "py27")
+
+
+def test_validate_skips_files_for_other_pythons(tmp_path):
+    ents = {"only_py315": _e(python=("py315",))}
+    root = _checkout(tmp_path)  # empty checkout: the file does not exist
+    assert kf.main(["--job", "woa", "--python", "py313", "--validate", root], entries=ents) == 0
+    assert kf.main(["--job", "woa", "--python", "py315", "--validate", root], entries=ents) == 2
+
+
 def test_real_list_is_wellformed_for_every_cell():
     for job in kf.JOBS:
         for cu in (None, *kf.CUDA_VARIANTS):
-            kf.names_for(job, kf.KNOWN_FAILING, cu)
-            kf.deselect_args_for(job, kf.KNOWN_FAILING, cu)
+            for py in (None, *kf.PYTHON_VARIANTS):
+                kf.names_for(job, kf.KNOWN_FAILING, cu, py)
+                kf.deselect_args_for(job, kf.KNOWN_FAILING, cu, py)

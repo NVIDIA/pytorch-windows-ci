@@ -2,7 +2,8 @@
 """Emit ``--exclude <names...>`` for ``test/run_test.py`` from ``KNOWN_FAILING``.
 
 One list for every OOT Windows job; ``--job`` picks the entries that apply, and
-``--cuda`` narrows further to one CUDA variant for tests that only fail on some.
+``--cuda`` and ``--python`` narrow further to one CUDA variant and one Python cell for
+tests that only fail on some.
 ``--validate <pytorch-root>`` fails on a whole-file entry with no ``test/<name>.py``,
 because ``run_test.py`` rejects an unknown name (``choices=TESTS``) and aborts the
 shard. A per-test entry whose file or test the checkout lacks only warns: its
@@ -26,6 +27,10 @@ JOBS = ("x86", "woa")
 #   .github/workflows/windows-rtx-wheel-test.yml  (x86 `config` matrix)
 #   .github/workflows/windows-woa-build-test.yml, _woa-pr-build-test.yml (WoA cuda-version)
 CUDA_VARIANTS = ("cu132", "cu134", "cu135")
+# The Python cell labels of those same matrices, kept in step the same way: --python
+# rejects a label missing here. Adding a version (say py316) means editing this tuple and
+# the `config` matrices above, plus `_woa-pr-build-test.yml` for WoA.
+PYTHON_VARIANTS = ("py311", "py312", "py313", "py314", "py314t", "py315", "py315t")
 
 
 @dataclass(frozen=True)
@@ -33,6 +38,7 @@ class Entry:
     reason: str  # why it fails
     jobs: tuple[str, ...] = JOBS  # default: every job; narrow to disable on one only
     cuda: tuple[str, ...] = CUDA_VARIANTS  # default: every variant; narrow to failing ones
+    python: tuple[str, ...] = PYTHON_VARIANTS  # default: every Python; narrow to failing ones
     # Empty: exclude the whole file. Otherwise skip only these and keep running the rest
     # of the file, each as "TestClass" or "TestClass::test_method" (the pytest node id
     # minus the file). pytest --deselect matches a literal node-id prefix, so:
@@ -47,6 +53,7 @@ class Entry:
 #   reason: required - why it fails
 #   jobs:   any of ("x86", "woa")                      default: both
 #   cuda:   any of ("cu132", "cu134", "cu135")         default: all
+#   python: any of PYTHON_VARIANTS ("py315", ...)      default: all
 #   tests:  "TestClass" or "TestClass::test_method"    Without this field, the whole file is disabled
 KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
     # ---- Common failures: fail on both x86 RTX and WoA ----
@@ -183,6 +190,34 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
         tests=("TestComplexTensorCPU::test_consistency_mm_cpu_complex64",),
     ),
     "inductor/test_aoti_torchbind_constants": Entry(reason="torchbind constants tests fail; debug required", jobs=("woa",)),
+
+    # ---- Python 3.15 only (every job) ----
+    "inductor/test_compiled_autograd": Entry(
+        reason="does not import on Python 3.15: it calls SourceFileLoader.load_module(), which 3.15 removed",
+        python=("py315", "py315t"),
+    ),
+    "test_datapipe": (
+        Entry(
+            reason=(
+                "dill fails on Python 3.15; re-enable with dill 0.4.2 "
+                "(https://github.com/uqfoundation/dill/pull/755, https://github.com/uqfoundation/dill/issues/855)"
+            ),
+            python=("py315", "py315t"),
+            tests=(
+                "TestFunctionalIterDataPipe::test_serializable_with_dill",
+                "TestFunctionalMapDataPipe::test_serializable_with_dill",
+                "TestSerialization::test_spawn_lambdas_iter",
+            ),
+        ),
+        Entry(
+            reason=(
+                "hangs on Python 3.15 until the shard watchdog fires; investigation required. Related dill fix: "
+                "https://github.com/uqfoundation/dill/pull/755, https://github.com/uqfoundation/dill/issues/855"
+            ),
+            python=("py315", "py315t"),
+            tests=("TestSerialization::test_spawn_lambdas_map",),
+        ),
+    ),
 }
 
 
@@ -202,16 +237,17 @@ def check_entries(entries: dict) -> None:
     """Raise ValueError on the first malformed entry."""
     # A whole-file exclude and anything else for the same cell contradict each other;
     # two per-test entries for the same cell just merge, so only the former is an error.
-    seen: dict[tuple[str, str, str], bool] = {}
+    seen: dict[tuple[str, str, str, str], bool] = {}
     for name, e in _flat(entries):
         for j in e.jobs:
             for c in e.cuda:
-                key = (name, j, c)
-                if key in seen and (seen[key] or not e.tests):
-                    raise ValueError(
-                        f"{name}: a whole-file entry overlaps another entry for job {j} / {c}"
-                    )
-                seen[key] = not e.tests
+                for p in e.python:
+                    key = (name, j, c, p)
+                    if key in seen and (seen[key] or not e.tests):
+                        raise ValueError(
+                            f"{name}: a whole-file entry overlaps another entry for job {j} / {c} / {p}"
+                        )
+                    seen[key] = not e.tests
         if not name or name.endswith(".py") or "\\" in name or any(c.isspace() for c in name):
             raise ValueError(
                 f"{name!r} must be a TESTS name: forward slashes, no .py suffix, no spaces"
@@ -224,25 +260,35 @@ def check_entries(entries: dict) -> None:
             raise ValueError(
                 f"{name}: cuda must be a non-empty subset of {CUDA_VARIANTS}, got {e.cuda!r}"
             )
+        if not e.python or not set(e.python) <= set(PYTHON_VARIANTS):
+            raise ValueError(
+                f"{name}: python must be a non-empty subset of {PYTHON_VARIANTS}, got {e.python!r}"
+            )
         for t in e.tests:
             if not TEST_KEY.fullmatch(t):
                 raise ValueError(f'{name}: test {t!r} must be "TestClass" or "TestClass::test_method"')
 
 
-def applies(e: Entry, job: str, cuda: str | None) -> bool:
-    """Whether this entry covers this cell. ``cuda=None`` means "no variant filter":
-    every entry applies, which is what a caller that does not know its toolkit gets."""
-    return job in e.jobs and (cuda is None or cuda in e.cuda)
+def applies(e: Entry, job: str, cuda: str | None, python: str | None = None) -> bool:
+    """Whether this entry covers this cell. ``cuda=None`` / ``python=None`` mean "no
+    filter": every entry applies, which is what a caller that does not know its cell gets."""
+    return (
+        job in e.jobs
+        and (cuda is None or cuda in e.cuda)
+        and (python is None or python in e.python)
+    )
 
 
-def names_for(job: str, entries: dict = KNOWN_FAILING, cuda: str | None = None) -> list[str]:
+def names_for(
+    job: str, entries: dict = KNOWN_FAILING, cuda: str | None = None, python: str | None = None
+) -> list[str]:
     """Test files to skip outright: entries that name no individual tests."""
     check_entries(entries)
-    return [n for n, e in _flat(entries) if applies(e, job, cuda) and not e.tests]
+    return [n for n, e in _flat(entries) if applies(e, job, cuda, python) and not e.tests]
 
 
 def deselect_args_for(
-    job: str, entries: dict = KNOWN_FAILING, cuda: str | None = None
+    job: str, entries: dict = KNOWN_FAILING, cuda: str | None = None, python: str | None = None
 ) -> list[str]:
     """pytest ``--deselect`` args for this job's per-test entries.
 
@@ -252,7 +298,7 @@ def deselect_args_for(
     return [
         f"--deselect=test/{name}.py::{t}"
         for name, e in _flat(entries)
-        if applies(e, job, cuda)
+        if applies(e, job, cuda, python)
         for t in e.tests
     ]
 
@@ -262,14 +308,14 @@ def missing_from(pytorch_root: Path, names: list[str]) -> list[str]:
 
 
 def missing_tests(
-    pytorch_root: Path, job: str, entries: dict, cuda: str | None = None
+    pytorch_root: Path, job: str, entries: dict, cuda: str | None = None, python: str | None = None
 ) -> list[str]:
     """Tests whose class or method never appears in their file. A text search, not an
     import: the checkout is untrusted and parametrized names only exist at run time."""
     bad = []
     for name, e in _flat(entries):
         src = pytorch_root / "test" / f"{name}.py"
-        if not applies(e, job, cuda) or not e.tests or not src.is_file():
+        if not applies(e, job, cuda, python) or not e.tests or not src.is_file():
             continue  # a missing file is reported by missing_from
         text = src.read_text(encoding="utf-8", errors="replace")
         classes = re.findall(r"^class (\w+)", text, re.M)
@@ -313,6 +359,12 @@ def main(argv: list[str] | None = None, entries: dict = KNOWN_FAILING) -> int:
         "entry regardless of variant",
     )
     ap.add_argument(
+        "--python",
+        choices=PYTHON_VARIANTS,
+        help="restrict to entries that apply to this Python cell; omit to apply every "
+        "entry regardless of Python",
+    )
+    ap.add_argument(
         "--validate",
         metavar="PYTORCH_ROOT",
         type=Path,
@@ -327,12 +379,12 @@ def main(argv: list[str] | None = None, entries: dict = KNOWN_FAILING) -> int:
     )
     args = ap.parse_args(argv)
     try:
-        names = names_for(args.job, entries, args.cuda)
+        names = names_for(args.job, entries, args.cuda, args.python)
     except ValueError as e:
         print(f"known_failing: {e}", file=sys.stderr)
         return 2
     if args.validate is not None:
-        cell = [(n, e) for n, e in _flat(entries) if applies(e, args.job, args.cuda)]
+        cell = [(n, e) for n, e in _flat(entries) if applies(e, args.job, args.cuda, args.python)]
         bad = missing_from(args.validate, sorted({n for n, e in cell if not e.tests}))
         if bad:
             print(
@@ -343,7 +395,7 @@ def main(argv: list[str] | None = None, entries: dict = KNOWN_FAILING) -> int:
             return 2
         # stdout carries the --exclude args, so the annotation goes to stderr.
         lacking = missing_from(args.validate, sorted({n for n, e in cell if e.tests}))
-        lacking += missing_tests(args.validate, args.job, entries, args.cuda)
+        lacking += missing_tests(args.validate, args.job, entries, args.cuda, args.python)
         if lacking:
             print(
                 "::warning title=known-failing::per-test entries this PyTorch checkout "
@@ -351,7 +403,7 @@ def main(argv: list[str] | None = None, entries: dict = KNOWN_FAILING) -> int:
                 file=sys.stderr,
             )
     if args.deselect_args:
-        print(" ".join(deselect_args_for(args.job, entries, args.cuda)))
+        print(" ".join(deselect_args_for(args.job, entries, args.cuda, args.python)))
         return 0
     if names:
         print("--exclude " + " ".join(names))

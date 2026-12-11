@@ -188,15 +188,25 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
             "TestSerialization::test_weights_only_with_zoneinfo_unpickle_registration_success",
         ),
     ),
-    "test_cpp_extensions_jit": Entry(
-        reason=(
-            "cudnn_extension: needs the cuDNN headers, a dependency (cudnn.h not found); "
-            "cuda_archflags: built for sm_120 where sm_121 is expected; debug required"
+    "test_cpp_extensions_jit": (
+        Entry(
+            reason=(
+                "cudnn_extension: needs the cuDNN headers, a dependency (cudnn.h not found); "
+                "cuda_archflags: built for sm_120 where sm_121 is expected; debug required"
+            ),
+            jobs=("woa",),
+            tests=(
+                "TestCppExtensionJITCUDA::test_jit_cudnn_extension",
+                "TestCppExtensionJITCUDA::test_jit_cuda_archflags",
+            ),
         ),
-        jobs=("woa",),
-        tests=(
-            "TestCppExtensionJITCUDA::test_jit_cudnn_extension",
-            "TestCppExtensionJITCUDA::test_jit_cuda_archflags",
+        Entry(
+            reason=(
+                "free-threaded only: the test's TemporaryDirectory cannot delete the loaded .pyd "
+                "on Windows (WinError 5); test fix pending upstream (ignore_cleanup_errors=True)"
+            ),
+            python=("py314t", "py315t"),
+            tests=("TestCppExtensionJIT::test_inline_jit_generated_bindings_keep_gil_disabled",),
         ),
     ),
     "cpython/v3_13/test_enum": Entry(reason="test_pydoc fails; debug required", jobs=("woa",)),

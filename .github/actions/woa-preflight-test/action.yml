@@ -19,13 +19,13 @@ inputs:
     required: false
     default: ""
   cuda-path:
-    description: "CUDA 13.4 toolkit root that must exist."
+    description: "CUDA 13.5 toolkit root that must exist."
     required: false
-    default: 'C:\Program Files\NVIDIA\CUDA\v13.4'
+    default: 'C:\Program Files\NVIDIA\CUDA\v13.5'
   cudnn-root:
     description: "cuDNN root that must exist."
     required: false
-    default: 'C:\Program Files\NVIDIA\CUDNN\v9.26'
+    default: 'C:\Program Files\NVIDIA\CUDNN\v9.28'
 
 runs:
   using: "composite"
@@ -101,7 +101,7 @@ runs:
 
         $label = if ([string]::IsNullOrWhiteSpace($env:INPUT_PY_LABEL)) { $env:INPUT_PY_VERSION } else { $env:INPUT_PY_LABEL }
         Write-Host "== WoA test preflight (python=$label) =="
-        Require-Path "CUDA 13.4"     $env:INPUT_CUDA_PATH
+        Require-Path "CUDA 13.5"     $env:INPUT_CUDA_PATH
         Require-Path "cuDNN"         $env:INPUT_CUDNN_ROOT
 
         $ver = $env:INPUT_PY_VERSION.Trim()

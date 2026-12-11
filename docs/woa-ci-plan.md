@@ -24,8 +24,8 @@ wrapped in GitHub Actions workflows + composite actions.
 | Engine | GitHub Actions, mirroring the x86 `_rtx-*` structure; the vendored PowerShell build library is the reusable guts. |
 | Workflows | **Only the build-test workflow** (no wheel-test / manual / upstream-pull / relay analogs). |
 | Content | torch vanilla → `cuda_embed` → **torchaudio + torchvision** → test → summary. Phased delivery is fine, but **extensions are P0** (part of the first functional CI, not deferred). |
-| Build configs | CTK **13.4**, Python **3.11, 3.12, 3.13, 3.14, 3.14t** (5 build cells; `3.14t` = free-threaded / no-GIL → `cp314t` wheels). |
-| Test configs | CTK **13.4**, all built Python cells (one test cell per version). |
+| Build configs | CTK **13.5**, Python **3.11, 3.12, 3.13, 3.14, 3.14t** (5 build cells; `3.14t` = free-threaded / no-GIL → `cp314t` wheels). |
+| Test configs | CTK **13.5**, all built Python cells (one test cell per version). |
 | CTK/cuDNN | **No per-pipeline toolkit update.** Pre-existing toolchain is used (drop `Invoke-ToolkitUpdate.ps1`). |
 | Runner image | **None.** All dependencies preinstalled per runner. |
 | Wheel handoff | **GitHub Actions artifacts** (build → test). |
@@ -143,10 +143,10 @@ per-pipeline CTK update), UNC publish, `report_triage` (summary only).
 
 ## 6. Config matrix
 
-- **Build** (`_woa-build.yml`, matrix over python): CTK 13.4 × {py311, py312,
+- **Build** (`_woa-build.yml`, matrix over python): CTK 13.5 × {py311, py312,
   py313, py314, py314t} → 5 wheel artifacts (each = vanilla + `cuda_embed` +
   extensions). `py314t` is the free-threaded build and yields `cp314t` wheels.
-- **Test** (`_woa-test.yml`, matrix over the same python cells): CTK 13.4 × each
+- **Test** (`_woa-test.yml`, matrix over the same python cells): CTK 13.5 × each
   built version → each cell consumes its own wheel artifact and fans out into the
   fixed shard matrix.
 - `test` declares **`needs: build`** (the whole build stage), so — exactly like
@@ -159,10 +159,10 @@ Job graph:
 ```
 prep (resolve pytorch ref @ nightly)
   |
-build   matrix( python in 311/312/313/314/314t ), CTK 13.4
+build   matrix( python in 311/312/313/314/314t ), CTK 13.5
   |      each: vanilla -> cuda_embed -> torchaudio(cont-on-err) -> torchvision(cont-on-err) -> upload artifact
   |
-test    matrix( same python cells, CTK 13.4 ) x shard(1..N fixed)   [needs: build]
+test    matrix( same python cells, CTK 13.5 ) x shard(1..N fixed)   [needs: build]
   |      install that cell's cuda_embed wheel, run_test.py slice, upload test-reports-<...>-shard<n>
   |
 test-summary   parse_failures.py --shards-root (per-cell + overall)
@@ -193,7 +193,7 @@ test-summary   parse_failures.py --shards-root (per-cell + overall)
 ### Prerequisites (infra — not code here)
 10. Persistent self-hosted **Windows arm64** GitHub Actions runner agents registered
     to this repo with the agreed label (e.g. `woa-arm64`), serving both build and test.
-11. Preinstalled per runner (no image build): MSVC arm64, CUDA 13.4 + cuDNN, the
+11. Preinstalled per runner (no image build): MSVC arm64, CUDA 13.5 + cuDNN, the
     clean ARM64 CPython interpreters (py311–py314 plus free-threaded py314t) and
     Rust/Cargo, Git Bash — but NO pre-built venvs (each job builds its own via
     `woa-create-venv`; delvewheel + the build/test deps are installed per job).
@@ -282,13 +282,13 @@ wipes it, so nothing a job installs can leak into the next job.
   stay on Windows PowerShell 5.1).
 - `ninja` on PATH; `git` with `core.longpaths` support.
 
-### Toolchain (CTK 13.4)
+### Toolchain (CTK 13.5)
 
 | Purpose | Default path (override env) |
 | --- | --- |
-| CUDA toolkit | `C:\Program Files\NVIDIA\CUDA\v13.4\` (`WOA_CUDA_PATH`) |
-| cuDNN root | `C:\Program Files\NVIDIA\CUDNN\v9.26\` (`WOA_CUDNN_ROOT`) |
-| cuDNN lib / include / bin | `...\lib\13.4\arm64` / `...\include\13.4` / `...\bin\13.4\arm64` |
+| CUDA toolkit | `C:\Program Files\NVIDIA\CUDA\v13.5\` (`WOA_CUDA_PATH`) |
+| cuDNN root | `C:\Program Files\NVIDIA\CUDNN\v9.28\` (`WOA_CUDNN_ROOT`) |
+| cuDNN lib / include / bin | `...\lib\13.5\arm64` / `...\include\13.5` / `...\bin\13.5\arm64` |
 | APL include / lib | `C:\DevToolKit\APL\armpl_26.01\include` / `...\lib` |
 | vcpkg libuv | `C:\DevToolKit\vcpkg\packages\libuv_arm64-windows` |
 | MSVC vcvars (arm64) | `C:\Program Files\Microsoft Visual Studio\18\BuildTools\...` (`WOA_VCVARS_BAT`), invoked with `arm64` — VS 2026 is major version 18 |

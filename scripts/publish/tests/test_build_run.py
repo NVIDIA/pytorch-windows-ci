@@ -26,7 +26,7 @@ import build_run as br  # noqa: E402
 REPO = "NVIDIA/pytorch-windows-ci"
 RUN = 900
 BUILD_STARTED, UPLOADED, BUILD_COMPLETED = "2026-10-04T18:16:38Z", "2026-10-04T20:28:42Z", "2026-10-04T20:30:33Z"
-WHEEL = "torch-2.14.0.dev20261005+cu134-cp313-cp313-win_arm64.whl"
+WHEEL = "torch-2.14.0.dev20261005+cu135-cp313-cp313-win_arm64.whl"
 
 
 def artifact_id(label: str) -> int:
@@ -70,16 +70,16 @@ def run(**overrides) -> dict:
 def jobs(*labels: str, failed: tuple[str, ...] = ()) -> list[dict]:
     window = {"started_at": BUILD_STARTED, "completed_at": BUILD_COMPLETED}
     out = [{"name": "resolve pytorch ref", "conclusion": "success"}]
-    out += [{"name": f"woa-{label}-cu134-build / build", "conclusion": "success", **window} for label in labels]
-    out += [{"name": f"woa-{label}-cu134-build / build", "conclusion": "failure", **window} for label in failed]
-    out += [{"name": f"woa-{label}-cu134-arm64-test / test (shard 1/4)", "conclusion": "failure"} for label in labels]
+    out += [{"name": f"woa-{label}-cu135-build / build", "conclusion": "success", **window} for label in labels]
+    out += [{"name": f"woa-{label}-cu135-build / build", "conclusion": "failure", **window} for label in failed]
+    out += [{"name": f"woa-{label}-cu135-arm64-test / test (shard 1/4)", "conclusion": "failure"} for label in labels]
     return out
 
 
 def artifacts(*labels: str, expired: tuple[str, ...] = (), run_id: int = RUN, created: str = UPLOADED,
               digest: str | None = f"sha256:{sha(UPLOAD)}") -> list[dict]:
     def entry(label: str, is_expired: bool) -> dict:
-        return {"id": artifact_id(label), "name": f"woa-{label}-cu134-{run_id}", "expired": is_expired,
+        return {"id": artifact_id(label), "name": f"woa-{label}-cu135-{run_id}", "expired": is_expired,
                 "created_at": created, "digest": digest}
 
     out = [entry(label, False) for label in labels] + [entry(label, True) for label in expired]
@@ -150,8 +150,8 @@ def test_cells_without_a_build_or_an_artifact_are_left_out() -> None:
 def cross_jobs(label: str, conclusion: str) -> list[dict]:
     """With `build-host: cross` the native job is skipped and `cross-build` builds and uploads the cell."""
     window = {"started_at": BUILD_STARTED, "completed_at": BUILD_COMPLETED}
-    return [{"name": f"woa-{label}-cu134-build / build", "conclusion": "skipped"},
-            {"name": f"woa-{label}-cu134-build / cross-build", "conclusion": conclusion, **window}]
+    return [{"name": f"woa-{label}-cu135-build / build", "conclusion": "skipped"},
+            {"name": f"woa-{label}-cu135-build / cross-build", "conclusion": conclusion, **window}]
 
 
 def test_a_cross_built_cell_is_eligible() -> None:

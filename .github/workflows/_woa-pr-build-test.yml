@@ -91,7 +91,7 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   build:
-    name: woa-${{ matrix.config.label }}-cu134-build
+    name: woa-${{ matrix.config.label }}-cu135-build
     needs: prep
     strategy:
       fail-fast: false
@@ -109,18 +109,18 @@ jobs:
       runner-base: woa-arm64
       python-version: ${{ matrix.config.version }}
       python-label: ${{ matrix.config.label }}
-      cuda-version: "13.4"
+      cuda-version: "13.5"
       cuda-arch-list: "8.9;10.3+PTX;12.0;12.1+PTX"
       build-environment: win-woa-arm64
       pytorch-ref: ${{ needs.prep.outputs.pytorch-ref }}
       nightly-date: ${{ needs.prep.outputs.nightly-date }}
       torchaudio-ref: ${{ needs.prep.outputs.torchaudio-ref }}
       torchvision-ref: ${{ needs.prep.outputs.torchvision-ref }}
-      wheel-artifact: woa-${{ matrix.config.label }}-cu134-${{ github.run_id }}
+      wheel-artifact: woa-${{ matrix.config.label }}-cu135-${{ github.run_id }}
       build-host: ${{ vars.WOA_BUILD_HOST || 'native' }}
 
   test:
-    name: woa-${{ matrix.config.label }}-cu134-arm64-test
+    name: woa-${{ matrix.config.label }}-cu135-arm64-test
     needs: [prep, build]
     # As in the nightly: cells that built are tested even when another cell's
     # build failed.
@@ -134,12 +134,12 @@ jobs:
       runner-base: woa-arm64
       python-version: ${{ matrix.config.version }}
       python-label: ${{ matrix.config.label }}
-      cuda-version: "13.4"
+      cuda-version: "13.5"
       cuda-arch-list: "8.9;10.3+PTX;12.0;12.1+PTX"
       build-environment: win-woa-arm64
       test-config: "default"
       num-shards: ${{ needs.prep.outputs.num-shards }}
-      wheel-artifact: woa-${{ matrix.config.label }}-cu134-${{ github.run_id }}
+      wheel-artifact: woa-${{ matrix.config.label }}-cu135-${{ github.run_id }}
 
   test-summary:
     name: test-summary

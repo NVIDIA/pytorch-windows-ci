@@ -111,7 +111,7 @@ jobs:
             --github-output "$GITHUB_OUTPUT"
 
   sign:
-    name: woa-${{ matrix.config.label }}-cu134-sign
+    name: woa-${{ matrix.config.label }}-cu135-sign
     needs: resolve
     # A called workflow can only narrow the caller's token, so everything the signing
     # job needs is granted here: OIDC for Azure and the attestations, actions: read for
@@ -136,11 +136,11 @@ jobs:
       # `_woa-publish.yml` downloads these by pattern from this run; keep the shapes in step.
       # A nightly's build run IS this run, so `-signed-` and `-validation-` are what keep
       # those patterns off the unsigned build artifacts.
-      signed-artifact: woa-${{ matrix.config.label }}-cu134-signed-${{ github.run_id }}
-      validation-artifact: woa-${{ matrix.config.label }}-cu134-validation-${{ github.run_id }}
+      signed-artifact: woa-${{ matrix.config.label }}-cu135-signed-${{ github.run_id }}
+      validation-artifact: woa-${{ matrix.config.label }}-cu135-validation-${{ github.run_id }}
 
   publish:
-    name: woa-cu134-publish
+    name: woa-cu135-publish
     needs: [resolve, sign]
     # Every cell must have signed AND validated on WoA hardware: `sign` is the whole of
     # `_woa-sign.yml`, validate job included, so a failed or skipped validation anywhere
@@ -166,7 +166,7 @@ jobs:
       KITMAKER_API_TOKEN: ${{ secrets.KITMAKER_API_TOKEN }}
 
   verify:
-    name: woa-${{ matrix.config.label }}-cu134-verify
+    name: woa-${{ matrix.config.label }}-cu135-verify
     needs: [resolve, publish]
     if: ${{ !cancelled() && needs.publish.outputs.published-wheels != '' }}
     strategy:

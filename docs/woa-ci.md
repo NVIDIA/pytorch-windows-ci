@@ -91,8 +91,8 @@ Summary:
     tests + the runtime. Nothing a job installs persists to the next job (public-facing
     runners). Rust/Cargo is preinstalled so Rust-sdist deps (`tlparse`, `lintrunner`)
     build when no win_arm64 wheel exists.
-- **Toolchain (CTK 13.4):** CUDA `C:\Program Files\NVIDIA\CUDA\v13.4`, cuDNN
-  `C:\Program Files\NVIDIA\CUDNN\v9.26`, MSVC arm64 `vcvarsall.bat`, APL
+- **Toolchain (CTK 13.5):** CUDA `C:\Program Files\NVIDIA\CUDA\v13.5`, cuDNN
+  `C:\Program Files\NVIDIA\CUDNN\v9.28`, MSVC arm64 `vcvarsall.bat`, APL
   (`C:\DevToolKit\APL`) + vcpkg libuv (`C:\DevToolKit\vcpkg`). These are the
   single-drive `C:` install paths every arm64 runner must provide.
 - Build + test share the pool; the test runners additionally need a **GPU**
@@ -118,7 +118,7 @@ touched. All checkouts use `persist-credentials: false`.
 
 | Artifact | Produced by | Contents |
 | --- | --- | --- |
-| `woa-<pylabel>-cu134-<run_id>` | each build cell | the `cuda_embed` torch wheel + torchaudio + torchvision wheels + `built_pytorch_sha.txt` |
+| `woa-<pylabel>-cu135-<run_id>` | each build cell | the `cuda_embed` torch wheel + torchaudio + torchvision wheels + `built_pytorch_sha.txt` |
 | `test-reports-win-woa-arm64-<pylabel>-arm64-shard<N>-<run_id>-<attempt>` | each test shard | JUnit XML + `run_test.py` logs |
 | `runner-diagnostics-woa-*` | build/test | runner diagnostics (best-effort) |
 

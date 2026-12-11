@@ -92,6 +92,15 @@ if (-not (Test-EnvTruthy 'PYTORCH_WIN_TEST_SKIP_VCVARS')) {
     Import-WindowsVcvarsAllFromBatch -VcvarsAllBat $vcvarsAll -Architecture $vcvarsArch
 }
 
+# cpp_extension finds CUDA through CUDA_HOME / CUDA_PATH, then nvcc on PATH. A runner with more than
+# one toolkit has its machine CUDA_PATH on whichever was installed last, not necessarily this cell's.
+if ($env:WOA_CUDA_PATH) {
+    Set-CiEnv -Name 'CUDA_PATH' -Value $env:WOA_CUDA_PATH | Out-Null
+    Set-CiEnv -Name 'CUDA_HOME' -Value $env:WOA_CUDA_PATH | Out-Null
+    Add-EnvPathSegment -Name 'PATH' -Segment @((Join-Path $env:WOA_CUDA_PATH 'bin')) | Out-Null
+    Write-Host "[woa-test] CUDA_PATH=CUDA_HOME=$($env:WOA_CUDA_PATH)"
+}
+
 # --- run_test.py env guards (mirror .ci/pytorch/win-test.sh where relevant) ---
 Set-CiEnv -Name 'CI' -Value '1' | Out-Null
 Set-RunTestTelemetryGuardEnv | Out-Null

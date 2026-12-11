@@ -84,7 +84,7 @@ def test_garbage_output_is_refused() -> None:
 
 
 def test_subjects_are_the_signing_jobs_files_and_nothing_else(tmp_path: Path) -> None:
-    signed = tmp_path / "woa-py313-cu134-signed-4242"
+    signed = tmp_path / "woa-py313-cu135-signed-4242"
     signed.mkdir()
     for name in (WHEEL, ABI3, "release-manifest-py313.json", "signature-report-py313.json"):
         (signed / name).write_text("x")

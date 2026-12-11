@@ -19,8 +19,8 @@ name: _woa-build
 #
 # Runners: a single PERSISTENT, shared arm64 pool tagged `woa-arm64` (no runner
 # image, no per-pipeline CTK update). Every runner has MSVC arm64, CUDA 13.5 +
-# cuDNN and the clean ARM64 CPython interpreters (py311..py314 plus free-threaded
-# py314t) preinstalled - but NO pre-built venvs. `woa-preflight-build` verifies the
+# cuDNN and the clean ARM64 CPython interpreters (py311..py315 plus free-threaded
+# py314t and py315t) preinstalled - but NO pre-built venvs. `woa-preflight-build` verifies the
 # toolchain paths, `woa-create-venv` builds a FRESH throwaway venv for this job from
 # the clean interpreter (public-facing runners: nothing a job installs persists), and
 # `woa-strict-clean` scrubs job-produced state (including that venv) at start and end.
@@ -50,7 +50,7 @@ on:
         type: string
         required: true
       python-label:
-        description: "Python label (py311 | py312 | py313 | py314 | py314t); selects the venv + names the artifact."
+        description: "Python label (py311 | py312 | py313 | py314 | py314t | py315 | py315t); selects the venv + names the artifact."
         type: string
         required: true
       cuda-version:

@@ -10,12 +10,23 @@ name: _woa-test
 # SHA travels with the wheels in `built_pytorch_sha.txt`, so the test checkout
 # pins the exact source that produced the wheel.
 #
-# One invocation is a single WoA test cell for the given Python (py311..py314 or
-# free-threaded py314t), CTK 13.5; the orchestrator calls it once per built
-# version. Sharding is an internal fan-out: the `setup` job turns `num-shards`
-# into the shard list and `strategy.matrix.shard` spawns that many parallel jobs.
-# The test step exports SHARD_NUMBER / NUM_TEST_SHARDS to the vendored PowerShell
-# test entrypoint, which drives test/run_test.py.
+# One invocation is a single WoA test cell for the given Python (py311..py315 or
+# free-threaded py314t / py315t), CTK 13.5; the orchestrator calls it once per built
+# version. `test-tier` picks what the cell runs:
+#
+#   full  - the run_test.py suite. Sharding is an internal fan-out: the `setup`
+#           job turns `num-shards` into the shard list and
+#           `strategy.matrix.shard` spawns that many parallel jobs. The test
+#           step exports SHARD_NUMBER / NUM_TEST_SHARDS to the vendored
+#           PowerShell test entrypoint, which drives test/run_test.py.
+#   smoke - one `smoke` job: install the same wheels, then run
+#           `scripts/woa-smoke/wheel_smoke.py` (interpreter, CUDA build, GPU
+#           kernels, cuBLAS / cuDNN / autograd / extension ops against CPU).
+#           No pytorch checkout, so it costs minutes rather than hours.
+#
+# Both tiers' jobs exist in every call; the ones for the other tier are skipped.
+# The orchestrator's HUD reduction relies on that: every cell is still named
+# `<cell> / ...`, whichever tier it ran.
 #
 # Runners: the same PERSISTENT shared arm64 pool (`woa-arm64`) used for build,
 # carrying only clean ARM64 interpreters (no pre-built venvs). `woa-preflight-test`
@@ -37,7 +48,7 @@ on:
         required: false
         default: "3.13"
       python-label:
-        description: "Python label selecting the venv (py311 | py312 | py313 | py314 | py314t)."
+        description: "Python label selecting the venv (py311 | py312 | py313 | py314 | py314t | py315 | py315t)."
         type: string
         required: false
         default: "py313"
@@ -56,13 +67,18 @@ on:
         type: string
         required: false
         default: "win-woa-arm64"
+      test-tier:
+        description: "'full' runs the sharded run_test.py suite; 'smoke' runs scripts/woa-smoke/wheel_smoke.py in one job."
+        type: string
+        required: false
+        default: "full"
       test-config:
-        description: "Test-config name forwarded as TEST_CONFIG."
+        description: "Test-config name forwarded as TEST_CONFIG (full tier only)."
         type: string
         required: false
         default: "default"
       num-shards:
-        description: "Number of parallel test shards. Drives the shard matrix (see the setup job) - the single source of truth for the count."
+        description: "Number of parallel test shards (full tier only). Drives the shard matrix (see the setup job) - the single source of truth for the count."
         type: string
         required: false
         default: "4"
@@ -91,8 +107,10 @@ jobs:
     timeout-minutes: 5
     # Token-exact match (comma-delimited) so "3.14" does not also match "3.14t".
     if: >
-      inputs.python-versions == '' ||
-      contains(format(',{0},', inputs.python-versions), format(',{0},', inputs.python-version))
+      inputs.test-tier == 'full' && (
+        inputs.python-versions == '' ||
+        contains(format(',{0},', inputs.python-versions), format(',{0},', inputs.python-version))
+      )
     outputs:
       shards: ${{ steps.plan.outputs.shards }}
     steps:
@@ -117,8 +135,10 @@ jobs:
     needs: setup
     # Token-exact match (comma-delimited) so "3.14" does not also match "3.14t".
     if: >
-      inputs.python-versions == '' ||
-      contains(format(',{0},', inputs.python-versions), format(',{0},', inputs.python-version))
+      inputs.test-tier == 'full' && (
+        inputs.python-versions == '' ||
+        contains(format(',{0},', inputs.python-versions), format(',{0},', inputs.python-version))
+      )
     strategy:
       fail-fast: false
       matrix:
@@ -336,54 +356,11 @@ jobs:
             echo "| dev tag    | \`dev$date_ymd\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # Install the built wheels into this cell's fresh venv. The cuda_embed torch wheel
-      # is the distributable one, so prefer it over any vanilla torch wheel that may
-      # also be present; then add the extension wheels. It carries no CUDA DLLs:
-      # installing it pulls the nvidia-* runtime wheels, and every CUDA library must
-      # then load from them rather than from the runner's toolkit.
       - name: Install PyTorch + extensions
-        shell: powershell
-        env:
-          VENV_ACTIVATE: ${{ steps.venv.outputs.venv-activate }}
-        run: |
-          $ErrorActionPreference = "Stop"
-          & $env:VENV_ACTIVATE
-          $dist = Join-Path $env:GITHUB_WORKSPACE "artifact"
-
-          # $ErrorActionPreference='Stop' does NOT make a native pip nonzero exit throw,
-          # so check $LASTEXITCODE after every pip call and fail explicitly.
-          function Invoke-Pip { param([string[]]$PipArgs)
-            python -m pip @PipArgs
-            if ($LASTEXITCODE -ne 0) { throw "pip $($PipArgs -join ' ') failed with exit $LASTEXITCODE" }
-          }
-
-          # torch is required. Prefer the cuda_embed wheel.
-          $torch = Get-ChildItem -LiteralPath $dist -Filter "torch-*.whl" |
-            Sort-Object { if ($_.Name -match "cuda_embed|cuda-embed") { 0 } else { 1 } } |
-            Select-Object -First 1
-          if (-not $torch) { Write-Host "::error::No torch wheel in artifact"; exit 1 }
-          Invoke-Pip @("install", $torch.FullName)
-
-          # Extensions are non-blocking: a missing wheel (failed build) only warns, but if a
-          # wheel IS present its install must succeed (a failed install is a real error).
-          $installedExts = @()
-          foreach ($ext in @("torchaudio", "torchvision")) {
-            $w = Get-ChildItem -LiteralPath $dist -Filter "$ext-*.whl" -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($w) { Invoke-Pip @("install", $w.FullName); $installedExts += $ext }
-            else { Write-Host "::warning::No $ext wheel in artifact (extension build may have failed; non-blocking)" }
-          }
-
-          # Smoke-test: torch is required (CUDA must be visible); every installed extension
-          # must import and run its compiled code too, so a broken wheel fails the shard instead
-          # of going green. An import alone passes a torchvision whose native modules failed to load.
-          python -c "import torch; print('torch', torch.__version__, 'cuda', torch.version.cuda); assert torch.cuda.is_available()"
-          if ($LASTEXITCODE -ne 0) { throw "import torch smoke test failed with exit $LASTEXITCODE" }
-          python "$env:GITHUB_WORKSPACE\oot\scripts\woa-smoke\cuda_wheels_check.py"
-          if ($LASTEXITCODE -ne 0) { throw "cuda_wheels_check.py failed with exit $LASTEXITCODE" }
-          if ($installedExts) {
-            python "$env:GITHUB_WORKSPACE\oot\tools\woa-build\shared\test\extension_smoke.py" @installedExts
-            if ($LASTEXITCODE -ne 0) { throw "extension smoke test ($($installedExts -join ', ')) failed with exit $LASTEXITCODE" }
-          }
+        uses: ./oot/.github/actions/woa-install-wheels
+        with:
+          venv-activate: ${{ steps.venv.outputs.venv-activate }}
+          artifact-dir: ${{ github.workspace }}\artifact
 
       # Seed our own test-time stats into pytorch's .additional_ci_files so
       # run_test.py shards by cost instead of falling back to round robin
@@ -415,14 +392,15 @@ jobs:
           $ErrorActionPreference = "Stop"
           & $env:VENV_ACTIVATE
           $kf = "$env:GITHUB_WORKSPACE\oot\scripts\known-failing\known_failing.py"
-          # --cuda keeps variant-specific entries off the cells they still pass on.
+          # --cuda and --python keep variant-specific entries off the cells they still pass on.
           # known_failing.py labels variants cu<major><minor>; the input is dotted.
           $cu = "cu" + ("${{ inputs.cuda-version }}" -replace '\.', '')
-          $excl = (python $kf --job woa --cuda $cu --validate $env:PT_ROOT)
+          $py = "${{ inputs.python-label }}"
+          $excl = (python $kf --job woa --cuda $cu --python $py --validate $env:PT_ROOT)
           if ($LASTEXITCODE -ne 0) { throw "known_failing.py failed with exit $LASTEXITCODE" }
           # Per-test entries become pytest --deselect args. The shard script appends its
           # timeout to an existing PYTEST_ADDOPTS, so this survives to every pytest run.
-          $deselect = (python $kf --job woa --cuda $cu --deselect-args)
+          $deselect = (python $kf --job woa --cuda $cu --python $py --deselect-args)
           if ($LASTEXITCODE -ne 0) { throw "known_failing.py failed with exit $LASTEXITCODE" }
           if (-not [string]::IsNullOrWhiteSpace($deselect)) {
             "PYTEST_ADDOPTS=$deselect" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
@@ -581,6 +559,164 @@ jobs:
         with:
           name: test-reports-${{ inputs.build-environment }}-${{ inputs.python-label }}-arm64-shard${{ matrix.shard }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: ${{ env.PT_ROOT }}/test/test-reports/**
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Strict clean (post)
+        if: always()
+        uses: ./oot/.github/actions/woa-strict-clean
+        with:
+          phase: post
+          pt-root: ${{ env.PT_ROOT }}
+          scratch-root: ${{ env.WOA_SCRATCH }}
+          extra-paths: ${{ github.workspace }}/artifact
+
+  # The smoke tier: the same wheels a full cell installs, checked by
+  # scripts/woa-smoke/wheel_smoke.py instead of run_test.py. It needs no
+  # pytorch checkout, so there is no C:\pt tree, no seeded test stats and no
+  # shard watchdog - pytest-timeout bounds each check and the job cap the rest.
+  smoke:
+    name: smoke
+    # Token-exact match (comma-delimited) so "3.14" does not also match "3.14t".
+    if: >
+      inputs.test-tier == 'smoke' && (
+        inputs.python-versions == '' ||
+        contains(format(',{0},', inputs.python-versions), format(',{0},', inputs.python-version))
+      )
+    runs-on:
+      - ${{ inputs.runner-base }}
+    timeout-minutes: 60
+    env:
+      BUILD_ENVIRONMENT: ${{ inputs.build-environment }}
+      PYTHON_VERSION: ${{ inputs.python-version }}
+      PYTHON_LABEL: ${{ inputs.python-label }}
+      CUDA_VERSION: ${{ inputs.cuda-version }}
+      TORCH_CUDA_ARCH_LIST: ${{ inputs.cuda-arch-list }}
+      WOA_CUDA_PATH: 'C:\Program Files\NVIDIA\CUDA\v13.5'
+      WOA_CUDNN_ROOT: 'C:\Program Files\NVIDIA\CUDNN\v9.28'
+      # Never created by this job; strict-clean still sweeps a full cell's
+      # leftover checkout off this persistent runner.
+      PT_ROOT: 'C:\pt'
+      WOA_SCRATCH: 'C:\ci\woa\scratch'
+      WOA_VENV_DIR: 'C:\ci\woa\scratch\venv'
+      PIP_CACHE_DIR: 'C:\ci\woa\scratch\pipcache'
+      SMOKE_REPORTS: 'C:\ci\woa\scratch\smoke-reports'
+      # Per check. Each is a handful of small kernels, so this only has to stop a
+      # wedged driver call, not bound real work.
+      SMOKE_PER_TEST_TIMEOUT_SEC: "600"
+    steps:
+      - name: Checkout OOT tooling repo
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          path: oot
+          show-progress: false
+          persist-credentials: false
+
+      - name: Strict clean (pre)
+        uses: ./oot/.github/actions/woa-strict-clean
+        with:
+          phase: pre
+          pt-root: ${{ env.PT_ROOT }}
+          scratch-root: ${{ env.WOA_SCRATCH }}
+
+      - name: Preflight test toolchain + GPU
+        uses: ./oot/.github/actions/woa-preflight-test
+        with:
+          python-version: ${{ inputs.python-version }}
+          python-label: ${{ inputs.python-label }}
+          cuda-path: ${{ env.WOA_CUDA_PATH }}
+          cudnn-root: ${{ env.WOA_CUDNN_ROOT }}
+
+      - name: Create job venv
+        id: venv
+        uses: ./oot/.github/actions/woa-create-venv
+        with:
+          role: smoke
+          python-version: ${{ inputs.python-version }}
+          python-label: ${{ inputs.python-label }}
+          venv-path: ${{ env.WOA_VENV_DIR }}\${{ inputs.python-label }}
+
+      # Same three-attempt download as the full tier, for the same reason: only a
+      # fresh attempt gets a new blob-storage redirect URL.
+      - name: Download wheels artifact
+        id: wheel_1
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.wheel-artifact }}
+          path: artifact
+
+      - name: Wait before wheels download retry
+        if: steps.wheel_1.outcome == 'failure'
+        shell: bash
+        run: |
+          rm -rf artifact
+          sleep 60
+
+      - name: Download wheels artifact (retry 2)
+        id: wheel_2
+        if: steps.wheel_1.outcome == 'failure'
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.wheel-artifact }}
+          path: artifact
+
+      - name: Wait before final wheels download retry
+        if: steps.wheel_1.outcome == 'failure' && steps.wheel_2.outcome == 'failure'
+        shell: bash
+        run: |
+          rm -rf artifact
+          sleep 120
+
+      - name: Download wheels artifact (retry 3)
+        if: steps.wheel_1.outcome == 'failure' && steps.wheel_2.outcome == 'failure'
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: ${{ inputs.wheel-artifact }}
+          path: artifact
+
+      - name: Install PyTorch + extensions
+        uses: ./oot/.github/actions/woa-install-wheels
+        with:
+          venv-activate: ${{ steps.venv.outputs.venv-activate }}
+          artifact-dir: ${{ github.workspace }}\artifact
+
+      - name: Run wheel smoke checks
+        shell: pwsh
+        env:
+          VENV_ACTIVATE: ${{ steps.venv.outputs.venv-activate }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          & $env:VENV_ACTIVATE
+          New-Item -ItemType Directory -Force -Path $env:SMOKE_REPORTS | Out-Null
+          python -m pytest "$env:GITHUB_WORKSPACE\oot\scripts\woa-smoke\wheel_smoke.py" `
+            -v -rA -p no:cacheprovider `
+            --timeout $env:SMOKE_PER_TEST_TIMEOUT_SEC --timeout-method thread `
+            --junitxml "$env:SMOKE_REPORTS\wheel-smoke.xml"
+          exit $LASTEXITCODE
+
+      - name: Summarize failed tests (smoke)
+        if: always()
+        shell: powershell
+        env:
+          VENV_ACTIVATE: ${{ steps.venv.outputs.venv-activate }}
+        run: |
+          & $env:VENV_ACTIVATE
+          python "$env:GITHUB_WORKSPACE\oot\scripts\test-summary\parse_failures.py" `
+            --reports-dir $env:SMOKE_REPORTS `
+            --title "Failed tests - $($env:BUILD_ENVIRONMENT) - $($env:PYTHON_LABEL)/cu135 - arm64 - smoke" `
+            | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Append -Encoding utf8
+
+      # `-arm64-smoke-` rather than `-arm64-shard<N>-`: the orchestrator's HUD
+      # download globs for `-arm64-shard*`, and smoke results must stay out of
+      # the test counts it sends upstream. `test-summary` still picks them up.
+      - name: Upload smoke test-reports archive
+        if: always()
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: test-reports-${{ inputs.build-environment }}-${{ inputs.python-label }}-arm64-smoke-${{ github.run_id }}-${{ github.run_attempt }}
+          path: ${{ env.SMOKE_REPORTS }}/**
           if-no-files-found: warn
           retention-days: 14
 

@@ -15,10 +15,15 @@ build (WoA) ─┬─▶ test (WoA)
              │
              └─▶ publication: resolve ─▶ sign (hosted windows-2025) ─▶ validate (WoA)
                                                                           │
+                                                                       select (hosted)
+                                                                          │
                               Kitmaker production ◀── Kitmaker dry run ◀── GitHub Release (hosted)
                                       │
                                       └─▶ index check (hosted) ─▶ verify (WoA)
 ```
+
+Each Python version is its own cell through sign and validate. `select` releases the cells that
+passed both, so one version failing does not hold back the others.
 
 A nightly signs and publishes its own wheels. Its `publication` job calls `_woa-sign-publish.yml`
 as soon as the build jobs finish, alongside the tests, which publication does not wait for. There
@@ -39,7 +44,8 @@ nightly's.
 | resolve | `_woa-sign-publish.yml` | GitHub-hosted ubuntu | `actions: read` | the build run is ours, from a trusted trigger; lists the cells whose build succeeded, each with the id of the wheel artifact its build job uploaded; each artifact matches the SHA-256 GitHub recorded at upload, and every file in it is hashed |
 | sign | `_woa-sign.yml` | GitHub-hosted `windows-2025` | Azure OIDC (`woa-signing`), attestation signing | the files to sign are exactly the ones resolve hashed, checked before Azure login; every native file signed + timestamped by the pinned signer, RECORD regenerated; each output file attested and hashed |
 | validate | `_woa-sign.yml` | self-hosted WoA | nothing | the files are exactly the ones sign hashed; signatures re-verified; `twine check`; signed wheels install in a clean venv and run CUDA |
-| github-release | `_woa-publish.yml` | GitHub-hosted ubuntu | `contents: write` (`woa-publish-<channel>`) | every signed file carries this run's signing attestation; immutable release; every asset read back by name, size and SHA-256 |
+| select | `_woa-sign-publish.yml` | GitHub-hosted ubuntu | `actions: read` | the cells whose sign and validate jobs both succeeded, read from the Jobs API; fails if none did |
+| github-release | `_woa-publish.yml` | GitHub-hosted ubuntu | `contents: write` (`woa-publish-<channel>`) | only the selected cells' files are in the release set; every signed file carries this run's signing attestation; immutable release; every asset read back by name, size and SHA-256 |
 | kitmaker-dry-run | `_woa-publish.yml` | GitHub-hosted ubuntu | Kitmaker token + Charon OIDC | Kitmaker fetched and validated every wheel URL; nothing published |
 | kitmaker-release | `_woa-publish.yml` | GitHub-hosted ubuntu | Kitmaker token + Charon OIDC | same payload with `upload=true`; index lists every file at the right SHA-256 |
 | index-check | `_woa-publish.yml` | GitHub-hosted ubuntu | `attestations: read` | every wheel downloaded back from the index is byte for byte a release asset, with the signing job's attestation and GitHub's release attestation |
@@ -69,7 +75,7 @@ a new Python or ABI tag needs no change here; the platform tag is still fixed to
 Each cell's torch must be built for the Python the cell is named for, so a wheel built for one
 Python cannot arrive from two cells. A wheel that installs on several cells is signed and
 validated by each of them under that one filename; the release carries a single copy, from the
-lowest Python version in the run, and `verify` checks every cell against the copy that was
+lowest Python version released, and `verify` checks every cell against the copy that was
 published.
 
 ## Publication gates
@@ -104,11 +110,15 @@ Checked in this order; each one fails closed:
    the WoA test shards, so an artifact's name proves nothing. The self-hosted jobs hold no
    `id-token`, so they cannot attest anything themselves.
 5. **Validation.** The validate job takes the signed artifact by id and refuses it unless every
-   file matches the hashes the sign job published. No release is created until every cell has
-   signed *and* validated: `needs.sign.result` covers the whole of `_woa-sign.yml`, validate job
-   included. `github_release.py` then refuses any wheel that lacks a matching manifest, a passing
-   signature report *and* a passing WoA validation report, all agreeing on the signed SHA-256, and
-   refuses the set unless every manifest names the same build run.
+   file matches the hashes the sign job published. A cell is released only if its own sign *and*
+   validate jobs succeeded: `select_cells.py` reads each cell's conclusions from the Jobs API,
+   because `needs.sign.result` fails as soon as any one cell does. It waits for any job that has
+   not finished rather than guessing, and releases nothing if no cell passed. The release job keeps
+   only the selected cells' artifacts, so a failed cell's uploaded validation report never reaches
+   the release set. `github_release.py` then refuses evidence from any cell that was not selected,
+   any wheel that lacks a matching manifest, a passing signature report *and* a passing WoA
+   validation report, all agreeing on the signed SHA-256, and refuses the set unless every
+   manifest names the same build run.
 6. **Release.** Nightly/release must come out `immutable: true`, and every asset must match
    locally by name (so a GitHub rename of `+cu134` is caught), size, and digest.
 7. **Kitmaker.** The dry run refuses to proceed if the index already lists a filename with a
@@ -197,6 +207,9 @@ immutable prerelease on GitHub, released through Kitmaker to `nvtorch_oot_nightl
 `woa-publish-nightly` environment. Only the cells whose build succeeded are signed; a cell whose
 build failed is left out, and the others still publish.
 
+When a cell fails to sign or validate, the others are still released. `select cells to
+release` names the missing cell in a warning and in its summary, and `verify` skips it.
+
 The first publication should be a scheduled nightly with `WOA_NIGHTLY_PUBLISH=dry-run`: Kitmaker
 fetches and validates every wheel from the release, and nothing reaches `pypi.nvidia.com`. Move to
 `release` once a dry run has passed end to end. A dry run is only dry for Kitmaker: its GitHub
@@ -253,6 +266,10 @@ Retained as release assets (the durable copy) and as workflow artifacts:
 - **Recovering a failed nightly publication.** With no manual trigger, the way back is *Re-run
   failed jobs* on that nightly, within the 14 days its wheel artifacts are kept. That also re-runs
   its failed test shards.
+- **A cell left out cannot join its release later.** Once a release is published it is immutable,
+  so a cell that passes only on a re-run stays out of it. The re-run verifies the existing release
+  with the cells it already carries and warns about the late cell, which ships with the next
+  build instead.
 - **Third-party actions.** The repository allows only selected actions. `azure/login`,
   `azure/artifact-signing-action` and the two `teleport-actions/*` are not on the explicit
   allowlist and rely on the "verified Marketplace creator" rule, which is enabled. A disallowed

@@ -137,22 +137,73 @@ function Set-RunTestExtensionsDirEnv {
         Justification = 'Sets one process-scoped env var via the audited Set-CiEnv wrapper; a -WhatIf/-Confirm surface would be noise for a guard the shard always wants on.')]
     param()
 
+    return Set-RunTestScratchScopedDirEnv -SourceName 'PYTORCH_WIN_TEST_TORCH_EXTENSIONS_DIR' `
+        -TargetName 'TORCH_EXTENSIONS_DIR' -Phase 'torch_extensions_dir'
+}
+
+function Set-RunTestInductorCacheDirEnv {
+    <#
+    .SYNOPSIS
+      Point TORCHINDUCTOR_CACHE_DIR at a root under the per-job scratch.
+
+    .DESCRIPTION
+      Inductor's default cache is %TEMP%\torchinductor_<user>, which survives across jobs on a
+      persistent runner. Its keys hash the compile command line but not the CL environment
+      variable, and every venv of one CPython version compiles against the same base include
+      directory, so a free-threaded job can load a module built for the GIL interpreter (or
+      without /DPy_GIL_DISABLED=1) and crash in create_module with an access violation.
+
+      Resolving PYTORCH_WIN_TEST_TORCHINDUCTOR_CACHE_DIR (default C:\ci\woa\scratch\ic) under
+      WOA_SCRATCH lets woa-strict-clean wipe the cache per job. Same opt-out and best-effort rules
+      as Set-RunTestExtensionsDirEnv.
+
+    .OUTPUTS
+      The TORCHINDUCTOR_CACHE_DIR value now in effect, or $null when disabled/unavailable.
+    #>
+    [CmdletBinding()]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+        'PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Sets one process-scoped env var via the audited Set-CiEnv wrapper; a -WhatIf/-Confirm surface would be noise for a guard the shard always wants on.')]
+    param()
+
+    return Set-RunTestScratchScopedDirEnv -SourceName 'PYTORCH_WIN_TEST_TORCHINDUCTOR_CACHE_DIR' `
+        -TargetName 'TORCHINDUCTOR_CACHE_DIR' -Phase 'torchinductor_cache_dir'
+}
+
+function Set-RunTestScratchScopedDirEnv {
+    <#
+    .SYNOPSIS
+      Export a directory env var for run_test.py only when it resolves inside WOA_SCRATCH.
+
+    .OUTPUTS
+      The value now in effect, or $null when disabled/unavailable.
+    #>
+    [CmdletBinding()]
+    [Diagnostics.CodeAnalysis.SuppressMessageAttribute(
+        'PSUseShouldProcessForStateChangingFunctions', '',
+        Justification = 'Sets one process-scoped env var via the audited Set-CiEnv wrapper; a -WhatIf/-Confirm surface would be noise for a guard the shard always wants on.')]
+    param(
+        [Parameter(Mandatory)][string] $SourceName,
+        [Parameter(Mandatory)][string] $TargetName,
+        [Parameter(Mandatory)][string] $Phase
+    )
+
     # -AllowEmpty so an operator can opt out by clearing the CI variable (set to ''); an unset
     # variable still falls through to the manifest DefaultKey (the short root under job scratch).
-    $dir = Resolve-CiEnv -Name 'PYTORCH_WIN_TEST_TORCH_EXTENSIONS_DIR' -AllowEmpty
+    $dir = Resolve-CiEnv -Name $SourceName -AllowEmpty
     if ([string]::IsNullOrWhiteSpace($dir)) {
         return $null
     }
 
-    # Keep the JIT build root inside the per-job scratch so strict-clean removes it (no cross-job
+    # Keep the root inside the per-job scratch so strict-clean removes it (no cross-job
     # DLL/metadata leakage). If it resolves outside scratch, skip rather than seed a persistent cache.
     $scratch = $env:WOA_SCRATCH
     if (-not [string]::IsNullOrWhiteSpace($scratch)) {
         $dirFull = [System.IO.Path]::GetFullPath($dir)
         $scratchFull = [System.IO.Path]::GetFullPath($scratch).TrimEnd('\', '/') + '\'
         if (-not $dirFull.StartsWith($scratchFull, [System.StringComparison]::OrdinalIgnoreCase)) {
-            Write-CiPhase -State 'WARN' -Phase 'torch_extensions_dir' -Component 'pytorch-windows-test' `
-                -Detail "TORCH_EXTENSIONS_DIR '$dir' is outside WOA_SCRATCH '$scratch'; leaving unset so strict-clean stays authoritative (no cross-job JIT cache)."
+            Write-CiPhase -State 'WARN' -Phase $Phase -Component 'pytorch-windows-test' `
+                -Detail "$TargetName '$dir' is outside WOA_SCRATCH '$scratch'; leaving unset so strict-clean stays authoritative (no cross-job cache)."
             return $null
         }
     }
@@ -161,12 +212,12 @@ function Set-RunTestExtensionsDirEnv {
         New-Item -ItemType Directory -Path $dir -Force -ErrorAction Stop | Out-Null
     }
     catch {
-        Write-CiPhase -State 'WARN' -Phase 'torch_extensions_dir' -Component 'pytorch-windows-test' `
-            -Detail "could not create short extensions root '$dir' ($($_.Exception.Message)); leaving TORCH_EXTENSIONS_DIR unset (torch default path)"
+        Write-CiPhase -State 'WARN' -Phase $Phase -Component 'pytorch-windows-test' `
+            -Detail "could not create '$dir' ($($_.Exception.Message)); leaving $TargetName unset (torch default path)"
         return $null
     }
 
-    Set-CiEnv -Name 'TORCH_EXTENSIONS_DIR' -Value $dir | Out-Null
+    Set-CiEnv -Name $TargetName -Value $dir | Out-Null
     return $dir
 }
 

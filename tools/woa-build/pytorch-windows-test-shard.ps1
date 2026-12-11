@@ -108,6 +108,10 @@ $torchExtDir = Set-RunTestExtensionsDirEnv
 if ($torchExtDir) {
     Write-Host "[woa-test] TORCH_EXTENSIONS_DIR=$torchExtDir (short root for JIT cpp_extension builds)"
 }
+$inductorCacheDir = Set-RunTestInductorCacheDirEnv
+if ($inductorCacheDir) {
+    Write-Host "[woa-test] TORCHINDUCTOR_CACHE_DIR=$inductorCacheDir (per-job Inductor cache)"
+}
 Set-CiEnv -Name 'DISTUTILS_USE_SDK' -Value (Resolve-CiEnv -Name 'PYTORCH_WIN_BUILD_DISTUTILS_USE_SDK') | Out-Null
 Set-CiEnv -Name 'CONTINUE_THROUGH_ERROR' -Value '1' | Out-Null
 $serializationDebug = Set-RunTestSerializationDebugEnv
@@ -130,6 +134,20 @@ Write-Host "[woa-test] run_test.py output -> console (live) + $runTestLogFile"
 
 $pyCmd = Get-Command python -ErrorAction Stop
 $pythonExe = if ([string]::IsNullOrWhiteSpace($pyCmd.Path)) { $pyCmd.Source } else { $pyCmd.Path }
+
+# CPython's Windows installer ships one pyconfig.h for both the regular and the free-threaded
+# interpreter, so Py_GIL_DISABLED has to come from the compiler command line. Inductor
+# (cpp_builder) and torch.utils.cpp_extension compile against Python.h at test time without
+# defining it, and the module they build crashes on load (access violation) under a
+# free-threaded interpreter. cl.exe prepends CL to every invocation, including theirs.
+$gilDisabled = & $pythonExe -c "import sysconfig; print(int(bool(sysconfig.get_config_var('Py_GIL_DISABLED'))))"
+if ($LASTEXITCODE -ne 0) {
+    throw "python failed to report sysconfig Py_GIL_DISABLED (exit $LASTEXITCODE)"
+}
+if ("$gilDisabled".Trim() -eq '1') {
+    Join-EnvFlagFragment -Name 'CL' -Fragment '/DPy_GIL_DISABLED=1' | Out-Null
+    Write-Host "[woa-test] free-threaded interpreter; CL=$($env:CL)"
+}
 
 # --- fail fast on a broken wheel (import torch before any test runs) ----------
 if (-not (Test-EnvTruthy 'PYTORCH_WIN_TEST_SKIP_IMPORT_CHECK')) {

@@ -124,6 +124,21 @@ function Initialize-PytorchWindowsCompilerAndBuildEnvironment {
     $clFlags = Resolve-CiEnv -Name 'PYTORCH_WIN_BUILD_CL_FLAGS'
     Join-EnvFlagFragment -Name 'CL' -Fragment $clFlags | Out-Null
 
+    # CPython's Windows installer ships one pyconfig.h for both the regular and the free-threaded
+    # interpreter, so Py_GIL_DISABLED has to come from the compiler command line. A TU that
+    # includes Python.h without it gets the GIL object layout and pyconfig.h's auto-link of
+    # python3XY.lib instead of python3XYt.lib (LNK1104 linking torch\_C.cp3XYt-*.pyd).
+    # `python` is the activated build venv's interpreter.
+    $gilDisabled = & python -c "import sysconfig; print(int(bool(sysconfig.get_config_var('Py_GIL_DISABLED'))))"
+    if ($LASTEXITCODE -ne 0) {
+        throw "python failed to report sysconfig Py_GIL_DISABLED (exit $LASTEXITCODE)"
+    }
+    if ("$gilDisabled".Trim() -eq '1') {
+        Join-EnvFlagFragment -Name 'CL' -Fragment '/DPy_GIL_DISABLED=1' | Out-Null
+        Write-CiPhase -State 'INFO' -Phase 'build_env_cuda_cudnn_apl' -Component 'free_threaded' `
+            -Detail "free-threaded interpreter; CL=$($env:CL)"
+    }
+
     # CMAKE_CUDA_FLAGS is appended (not replaced) so external pre-set values keep working. The
     # appended fragment itself is overridable via PYTORCH_WIN_BUILD_CMAKE_CUDA_FLAGS_APPEND. Same
     # helper as CL: idempotent on re-invocation; pre-existing operator flags are preserved.

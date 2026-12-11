@@ -42,17 +42,16 @@ def find_step(steps: list[dict], predicate) -> dict:
     return matches[0]
 
 
-def upload_artifact_template(reusable: str) -> str:
-    """The `name:` of the test-reports upload in a reusable test workflow."""
+def upload_artifact_template(reusable: str, job: str = "test") -> str:
+    """The `name:` of the test-reports upload in one job of a reusable test workflow."""
     wf = load(reusable)
-    for job in wf["jobs"].values():
-        for step in job.get("steps", []) or []:
-            if "upload-artifact" not in str(step.get("uses", "")):
-                continue
-            name = str(step.get("with", {}).get("name", ""))
-            if name.startswith("test-reports-"):
-                return name
-    raise AssertionError(f"no test-reports upload found in {reusable}")
+    for step in wf["jobs"][job].get("steps", []) or []:
+        if "upload-artifact" not in str(step.get("uses", "")):
+            continue
+        name = str(step.get("with", {}).get("name", ""))
+        if name.startswith("test-reports-"):
+            return name
+    raise AssertionError(f"no test-reports upload found in {reusable} job {job!r}")
 
 
 def substitute(template: str, values: dict[str, str]) -> str:
@@ -97,6 +96,69 @@ def test_woa_build_and_test_matrices_are_the_same_cells():
     build = [c["label"] for c in wf["jobs"]["build"]["strategy"]["matrix"]["config"]]
     test = [c["label"] for c in wf["jobs"]["test"]["strategy"]["matrix"]["config"]]
     assert build == test
+
+
+def woa_cells() -> list[dict]:
+    return load("windows-woa-build-test.yml")["jobs"]["build"]["strategy"]["matrix"]["config"]
+
+
+def test_woa_every_cell_declares_a_known_tier():
+    tiers = {c["label"]: c.get("tier") for c in woa_cells()}
+    unknown = {label: tier for label, tier in tiers.items() if tier not in ("full", "smoke")}
+    assert not unknown, f"cells with no valid `tier` (full | smoke): {unknown}"
+    assert "full" in tiers.values(), "no cell runs the full suite, so the test row has no counts"
+
+
+def test_woa_full_test_labels_match_the_full_tier_cells():
+    """`FULL_TEST_LABELS` sets how many cells the test row expects shard reports from.
+
+    Listing a smoke cell there reports a phantom missing cell (red row); leaving
+    a full cell out drops its shards' shortfall check.
+    """
+    wf = load("windows-woa-build-test.yml")
+    declared = str(wf["env"]["FULL_TEST_LABELS"]).split()
+    full = [c["label"] for c in woa_cells() if c.get("tier") == "full"]
+    assert declared == full, (
+        "FULL_TEST_LABELS and the matrix `tier` fields have drifted.\n"
+        f"  FULL_TEST_LABELS: {declared}\n"
+        f"  tier == full:     {full}\n"
+    )
+    assert "${FULL_TEST_LABELS}" in str(woa_reporting_step("selected")["run"]), (
+        "the expected-cell count should iterate FULL_TEST_LABELS"
+    )
+
+
+def test_woa_test_job_forwards_the_cell_tier():
+    wf = load("windows-woa-build-test.yml")
+    passed = str(wf["jobs"]["test"]["with"].get("test-tier", ""))
+    assert "matrix.config.tier" in passed, (
+        f"test job passes test-tier as {passed!r}; it should come from the matrix cell"
+    )
+
+
+def test_woa_each_reusable_job_runs_for_exactly_one_tier():
+    """A job gated on neither tier would run twice as often as intended."""
+    jobs = load("_woa-test.yml")["jobs"]
+    gates = {name: str(job.get("if", "")) for name, job in jobs.items()}
+    assert "inputs.test-tier == 'smoke'" in gates["smoke"]
+    for name in ("setup", "test"):
+        assert "inputs.test-tier == 'full'" in gates[name], f"{name!r} is not gated to the full tier"
+    for name, gate in gates.items():
+        tiers = [t for t in ("full", "smoke") if f"inputs.test-tier == '{t}'" in gate]
+        assert len(tiers) == 1, f"{name!r} should be gated on exactly one tier, found {tiers}"
+
+
+def test_woa_smoke_module_is_not_collected_by_lint():
+    """Lint runs `pytest scripts` on a GPU-less runner; the smoke module needs a GPU."""
+    run = " ".join(
+        str(step.get("run", "")) for step in load("_woa-test.yml")["jobs"]["smoke"]["steps"]
+    )
+    match = re.search(r"oot\\(scripts\\woa-smoke\\[\w.-]+\.py)", run)
+    assert match, "smoke job no longer runs a scripts/woa-smoke module"
+    module = WORKFLOWS.parents[1] / Path(*match.group(1).split("\\"))
+    assert module.is_file(), f"{module} does not exist"
+    assert not fnmatch.fnmatch(module.name, "test_*.py")
+    assert not fnmatch.fnmatch(module.name, "*_test.py")
 
 
 def test_woa_shard_count_comes_from_prep():
@@ -183,6 +245,49 @@ def test_woa_download_pattern_excludes_other_runs_and_attempts():
         },
     )
     assert not fnmatch.fnmatch(foreign, pattern)
+
+
+def woa_smoke_artifact_names(labels: list[str]) -> list[str]:
+    template = upload_artifact_template("_woa-test.yml", job="smoke")
+    wf = load("windows-woa-build-test.yml")
+    build_env = wf["jobs"]["test"]["with"]["build-environment"]
+    return [
+        substitute(
+            template,
+            {
+                "inputs.build-environment": build_env,
+                "inputs.python-label": label,
+                "github.run_id": RUN_ID,
+                "github.run_attempt": RUN_ATTEMPT,
+            },
+        )
+        for label in labels
+    ]
+
+
+def test_woa_smoke_reports_stay_out_of_the_hud_counts():
+    """The test row counts full-suite shards only; smoke checks must not inflate it."""
+    download = woa_reporting_step("download")
+    pattern = substitute(
+        str(download["with"]["pattern"]),
+        {"github.run_id": RUN_ID, "github.run_attempt": RUN_ATTEMPT},
+    )
+    labels = [c["label"] for c in woa_cells()]
+    for name in woa_smoke_artifact_names(labels):
+        assert not fnmatch.fnmatch(name, pattern), (
+            f"HUD download would pick up smoke report {name!r}\n  pattern: {pattern!r}"
+        )
+
+
+def test_woa_smoke_reports_still_reach_the_test_summary():
+    wf = load("windows-woa-build-test.yml")
+    download = find_step(
+        steps_of(wf, "test-summary"),
+        lambda s: "download-artifact" in str(s.get("uses", "")),
+    )
+    pattern = str(download["with"]["pattern"])
+    for name in woa_smoke_artifact_names([c["label"] for c in woa_cells()]):
+        assert fnmatch.fnmatch(name, pattern), f"test-summary would miss {name!r}"
 
 
 def test_woa_group_regex_recovers_the_python_label():

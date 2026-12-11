@@ -32,14 +32,15 @@ name: windows-woa-build-test
 #
 #   prep (resolve ref @ nightly -> upstream main SHA)
 #       |
-#   build  matrix( python in 3.11/3.12/3.13/3.14/3.14t ), CTK 13.5
+#   build  matrix( python in 3.11/3.12/3.13/3.14/3.14t/3.15/3.15t ), CTK 13.5
 #       |    each: vanilla -> cuda_embed -> torchaudio -> torchvision -> upload
-#       |    (3.14t is the free-threaded / no-GIL build -> cp314t wheels)
+#       |    (3.14t / 3.15t are the free-threaded / no-GIL builds -> cp314t / cp315t wheels)
 #       |    `vars.WOA_BUILD_HOST` = `cross` builds all of them on an x86 Job
 #       |    Query Service runner instead of the arm64 runner
 #       |
 #       +-> test  matrix( same python cells, CTK 13.5 )   [needs: build]
-#       |         each cell fans out 4 shards internally
+#       |         tier per cell: `full` (3.15, 3.15t) fans out 4 run_test.py shards,
+#       |         `smoke` (every other version) runs one wheel smoke job
 #       |
 #       +-> publication  sign -> GitHub Release -> Kitmaker   [needs: build, opt-in only]
 #       |
@@ -50,9 +51,9 @@ name: windows-woa-build-test
 # Runners: one shared PERSISTENT arm64 pool tagged `woa-arm64` for build + test.
 # `test` `needs: build`, so the whole build stage finishes before any test job
 # starts (same mechanism as x86) - which also keeps test jobs from starving the
-# build stage on the shared pool. With per-version testing the test stage fans
-# out to (#python cells) x 4 shards, all on the shared pool, so the full-matrix
-# nightly run serializes on the pool.
+# build stage on the shared pool. The test stage fans out to 4 shards per
+# full-tier cell plus one short smoke job per smoke-tier cell, all on the
+# shared pool, so the full-matrix nightly run serializes on the pool.
 
 on:
   # No `workflow_call`: the PR path calls `_woa-pr-build-test.yml` instead, so
@@ -93,7 +94,11 @@ env:
   # Python labels the reporting jobs reduce into those two rows. Must list
   # exactly the cells currently enabled in the `config` matrix below - see the
   # note there before enabling or disabling one.
-  PYTHON_LABELS: py313
+  PYTHON_LABELS: py311 py312 py313 py314 py314t py315 py315t
+  # The subset of PYTHON_LABELS whose matrix `tier` is `full`. Only these cells
+  # upload run_test.py shard reports, so they alone feed the test row's counts
+  # (every cell still feeds its conclusion). Must match the `tier` fields below.
+  FULL_TEST_LABELS: py315 py315t
 
 jobs:
   # ===========================================================================
@@ -244,7 +249,8 @@ jobs:
             echo "| python-versions (build + test) | \`${PYTHON_VERSIONS:-(all)}\` |"
             echo "| build host | \`${BUILD_HOST}\` |"
             echo "| test config | \`per-version / cu135\` |"
-            echo "| shards | \`${NUM_SHARDS}\` |"
+            echo "| full-test cells | \`${FULL_TEST_LABELS}\` (every other cell: smoke) |"
+            echo "| shards (full-test cells) | \`${NUM_SHARDS}\` |"
             echo "| HUD reporting | \`${hud_status}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -270,18 +276,22 @@ jobs:
         # the reporting job loudly (`resolve_cell_conclusion.py` refuses to
         # guess when a cell matches no job), while a cell enabled but not
         # listed is silently left out of the HUD row it belongs in.
+        #
+        # `tier` picks what the test cell runs (see `_woa-test.yml`): `full` is
+        # the sharded run_test.py suite, `smoke` a single wheel smoke job.
+        # Changing a cell's tier means updating `FULL_TEST_LABELS` too.
         config: &config
-          # TEMPORARY: limited to Python 3.13 only. Re-enable the other cells
-          # (3.11 / 3.12 / 3.14 / 3.14t) once they are validated (planned in a
-          # few days). The list feeds BOTH the build and test matrices.
-          # - { version: "3.11", label: "py311" }
-          # - { version: "3.12", label: "py312" }
-          - { version: "3.13", label: "py313" }
-          # - { version: "3.14", label: "py314" }
-          # Free-threaded (no-GIL) 3.14 -> cp314t wheels. The runner venv `py314t`
-          # is backed by python3.14t.exe; the build tooling is driven by the venv,
-          # so no extra build flag is needed here.
-          # - { version: "3.14t", label: "py314t" }
+          # The list feeds BOTH the build and test matrices.
+          - { version: "3.11", label: "py311", tier: "smoke" }
+          - { version: "3.12", label: "py312", tier: "smoke" }
+          - { version: "3.13", label: "py313", tier: "smoke" }
+          - { version: "3.14", label: "py314", tier: "smoke" }
+          # Free-threaded (no-GIL) 3.14t / 3.15t -> cp314t / cp315t wheels. The
+          # venv is backed by python3.1Xt.exe; the build tooling is driven by the
+          # venv, so no extra build flag is needed here.
+          - { version: "3.14t", label: "py314t", tier: "smoke" }
+          - { version: "3.15", label: "py315", tier: "full" }
+          - { version: "3.15t", label: "py315t", tier: "full" }
     uses: ./.github/workflows/_woa-build.yml
     with:
       runner-base: ${{ inputs.runner-base || 'woa-arm64' }}
@@ -319,8 +329,9 @@ jobs:
     # `!= 'skipped'` guard keeps tests off when the build stage was wholesale skipped
     # (e.g. prep failed, or the repository_dispatch gate parked it).
     if: ${{ !cancelled() && needs.build.result != 'skipped' }}
-    # One test cell per built Python (reuses the build matrix anchor). Each cell
-    # fans out 4 shards inside _woa-test.yml and consumes its own build artifact.
+    # One test cell per built Python (reuses the build matrix anchor). A `full`
+    # cell fans out 4 shards inside _woa-test.yml, a `smoke` cell runs one job;
+    # either way it consumes its own build artifact.
     strategy:
       fail-fast: false
       matrix:
@@ -333,6 +344,7 @@ jobs:
       cuda-version: "13.5"
       cuda-arch-list: "8.9;10.3+PTX;12.0;12.1+PTX"
       build-environment: win-woa-arm64
+      test-tier: ${{ matrix.config.tier }}
       test-config: "default"
       # Passed explicitly rather than left to `_woa-test.yml`'s own default, so
       # the fan-out and `report-test-crcr`'s `--expected-shards` read the same
@@ -444,6 +456,11 @@ jobs:
   # of stable logical jobs, and the Python version is recoverable from our own
   # run when a row goes red.
   #
+  # The test row's conclusion is the worst across every cell, full and smoke
+  # tier alike, so a broken smoke version still turns it red. Its counts come
+  # from the full-tier cells only: a smoke check is not a run_test.py test, and
+  # adding them would misstate how much of the suite ran.
+  #
   # Both jobs are TERMINAL - nothing depends on them, so a relay outage can
   # never skip a build or a test. That is why they are not steps inside the
   # reusable workflows: a callback failure inside `_woa-build.yml` would fail
@@ -524,22 +541,23 @@ jobs:
           fetch-depth: 1
           show-progress: false
 
-      # How many Python cells this run should have reports from. Every run is
-      # the full enabled matrix - there is no subset input - so the count is
-      # just the length of `PYTHON_LABELS`. It is what tells the summariser
-      # that a whole version left no reports, which the shard tally alone
-      # cannot see.
-      - name: Count expected Python cells
+      # How many full-test cells this run should have shard reports from.
+      # Every run is the full enabled matrix - there is no subset input - so
+      # the count is just the length of `FULL_TEST_LABELS`; smoke-tier cells
+      # upload no shard reports, so they are not counted. It is what tells the
+      # summariser that a whole version left no reports, which the shard tally
+      # alone cannot see.
+      - name: Count expected full-test cells
         id: selected
         shell: bash
         run: |
           set -euo pipefail
           count=0
-          for label in ${PYTHON_LABELS}; do
+          for label in ${FULL_TEST_LABELS}; do
             count=$((count + 1))
           done
           echo "count=${count}" >> "$GITHUB_OUTPUT"
-          echo "expecting reports from ${count} Python cell(s): ${PYTHON_LABELS}"
+          echo "expecting shard reports from ${count} full-test cell(s): ${FULL_TEST_LABELS}"
 
       - name: Resolve test conclusion across Python cells
         id: cell
@@ -561,17 +579,18 @@ jobs:
             --github-output "$GITHUB_OUTPUT" \
             --summary "$GITHUB_STEP_SUMMARY"
 
-      # Every Python version's shards, since they all feed the one row. The
-      # run id and attempt keep a sibling run's reports out.
+      # Every full-test cell's shards, since they all feed the one row's counts.
+      # Smoke-tier cells upload `-arm64-smoke-` archives, which this glob must
+      # not match. The run id and attempt keep a sibling run's reports out.
       #
       # `continue-on-error` here does not mask an undelivered callback - that
       # rule applies to the callback step, which is left bare below. Shards that died
       # before uploading anything still owe upstream a red row, so a failed
       # download has to fall through to the summariser (which fails closed on
       # any shortfall) rather than abort before reporting.
-      - name: Download every cell's shard test-reports
+      - name: Download every full-test cell's shard test-reports
         id: download
-        if: steps.cell.outputs.should-report == 'true'
+        if: steps.cell.outputs.should-report == 'true' && steps.selected.outputs.count != '0'
         continue-on-error: true
         uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
         with:
@@ -593,9 +612,9 @@ jobs:
       # so the API count reads one too many. `--expected-groups` catches the
       # case the shard tally cannot - an entire Python cell that left no
       # reports at all.
-      - name: Summarize test results across Python cells
+      - name: Summarize test results across full-test cells
         id: results
-        if: steps.cell.outputs.should-report == 'true'
+        if: steps.cell.outputs.should-report == 'true' && steps.selected.outputs.count != '0'
         shell: bash
         run: |
           set -euo pipefail
@@ -609,10 +628,14 @@ jobs:
             --summary "$GITHUB_STEP_SUMMARY"
 
       # Two independent signals must agree before the row is called green: the
-      # shard jobs' own GitHub outcomes, and the JUnit evidence they left
-      # behind. Each alone has a blind spot - a shard cancelled before writing
-      # any XML looks clean to the summariser, and a harness that exits 0 while
-      # reporting failed cases looks clean to GitHub.
+      # test jobs' own GitHub outcomes (full shards and smoke jobs alike), and
+      # the JUnit evidence the full shards left behind. Each alone has a blind
+      # spot - a shard cancelled before writing any XML looks clean to the
+      # summariser, and a harness that exits 0 while reporting failed cases
+      # looks clean to GitHub.
+      #
+      # A run narrowed to smoke-tier versions has no shard evidence to weigh,
+      # so there the jobs' outcome is the only signal and no counts are sent.
       - name: Combine conclusions
         id: conclusion
         if: steps.cell.outputs.should-report == 'true'
@@ -621,27 +644,32 @@ jobs:
           JOB_CONCLUSION: ${{ steps.cell.outputs.conclusion }}
           REPORT_CONCLUSION: ${{ steps.results.outputs.conclusion }}
           DOWNLOAD_OUTCOME: ${{ steps.download.outcome }}
+          FULL_CELLS: ${{ steps.selected.outputs.count }}
         run: |
           set -euo pipefail
+          evidence_ok=false
+          if [ "${FULL_CELLS}" = "0" ] || [ "${REPORT_CONCLUSION}" = "success" ]; then
+            evidence_ok=true
+          fi
           if [ "${JOB_CONCLUSION}" = "cancelled" ]; then
             conclusion=cancelled
-          elif [ "${JOB_CONCLUSION}" = "success" ] && [ "${REPORT_CONCLUSION}" = "success" ]; then
+          elif [ "${JOB_CONCLUSION}" = "success" ] && [ "${evidence_ok}" = "true" ]; then
             conclusion=success
           else
             conclusion=failure
           fi
           echo "conclusion=${conclusion}" >> "$GITHUB_OUTPUT"
-          if [ "${DOWNLOAD_OUTCOME}" != "success" ]; then
+          if [ "${FULL_CELLS}" != "0" ] && [ "${DOWNLOAD_OUTCOME}" != "success" ]; then
             echo "::warning title=CRCR artifacts::Could not download shard reports; test counts may be incomplete."
           fi
           {
             echo ""
             echo "| conclusion input | value |"
             echo "| --- | --- |"
-            echo "| shard jobs result | \`${JOB_CONCLUSION}\` |"
-            echo "| report evidence | \`${REPORT_CONCLUSION}\` |"
-            echo "| artifact download | \`${DOWNLOAD_OUTCOME}\` |"
-            echo "| Python versions reported | \`${{ steps.results.outputs.groups }}\` of \`${{ steps.selected.outputs.count }}\` |"
+            echo "| test jobs result (full + smoke) | \`${JOB_CONCLUSION}\` |"
+            echo "| report evidence (full-test cells) | \`${REPORT_CONCLUSION:-n/a - no full-test cell in this run}\` |"
+            echo "| artifact download | \`${DOWNLOAD_OUTCOME:-skipped}\` |"
+            echo "| full-test cells reported | \`${{ steps.results.outputs.groups || '0' }}\` of \`${FULL_CELLS}\` |"
             echo "| **reported conclusion** | \`${conclusion}\` |"
             echo "| delivery-id (upstream main SHA) | \`${{ needs.prep.outputs.crcr-delivery-id }}\` |"
           } >> "$GITHUB_STEP_SUMMARY"
@@ -669,5 +697,5 @@ jobs:
         if: steps.conclusion.outputs.conclusion == 'failure' && steps.cell.outputs.conclusion == 'success'
         shell: bash
         run: |
-          echo "::error title=CRCR conclusion::Every WoA test shard passed, but their reports show failures or missing evidence. Reported 'failure' to the HUD; failing this job so GitHub agrees."
+          echo "::error title=CRCR conclusion::Every WoA test job passed, but the full-test shard reports show failures or missing evidence. Reported 'failure' to the HUD; failing this job so GitHub agrees."
           exit 1

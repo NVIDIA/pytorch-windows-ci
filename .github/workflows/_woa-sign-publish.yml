@@ -8,9 +8,13 @@ name: _woa-sign-publish
 #   resolve   vet the build run, list the cells that built, and hash each cell's files after
 #             checking its artifact against GitHub's upload digest (scripts/publish/build_run.py)
 #   sign      Azure Artifact Signing on hosted windows-2025, then a WoA validation job
-#   publish   immutable GitHub Release, Kitmaker dry run and production via Charon, then a
-#             check of the index's copies against the release's attestations
+#   select    the cells whose sign and validate jobs both succeeded (scripts/publish/select_cells.py)
+#   publish   immutable GitHub Release of those cells, Kitmaker dry run and production via
+#             Charon, then a check of the index's copies against the release's attestations
 #   verify    install the released wheels back from pypi.nvidia.com on WoA hardware
+#
+# A cell that fails to sign or validate is left out; the others still publish. See Note
+# [One cell failing does not hold back the others] in scripts/publish/select_cells.py.
 #
 # Wheels move between jobs as artifacts, but every job that receives them first checks them
 # against SHA-256s the sending job published as job outputs. See Note [Hashes travel as job
@@ -139,13 +143,45 @@ jobs:
       signed-artifact: woa-${{ matrix.config.label }}-cu135-signed-${{ github.run_id }}
       validation-artifact: woa-${{ matrix.config.label }}-cu135-validation-${{ github.run_id }}
 
+  # `needs.sign.result` is `failure` as soon as any one cell fails, so it cannot pick the
+  # cells to release. This job runs whatever that result is, reads each cell's own sign
+  # and validate conclusions from the Jobs API, and fails if no cell passed - or if
+  # `python-versions` asked for one that did not.
+  select:
+    name: select cells to release
+    needs: [resolve, sign]
+    if: ${{ !cancelled() && needs.resolve.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      cells: ${{ steps.select.outputs.cells }}
+      labels: ${{ steps.select.outputs.labels }}
+    steps:
+      - name: Checkout OOT tooling repo
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          path: oot
+          show-progress: false
+          persist-credentials: false
+
+      # The sign and validate jobs run in this run, not the build run.
+      - name: Choose the cells that signed and validated
+        id: select
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CELLS: ${{ needs.resolve.outputs.cells }}
+          PYTHON_VERSIONS: ${{ inputs.python-versions }}
+        run: |
+          python3 oot/scripts/publish/select_cells.py \
+            --repository "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
+            --python-versions "$PYTHON_VERSIONS" --github-output "$GITHUB_OUTPUT"
+
   publish:
     name: woa-cu135-publish
-    needs: [resolve, sign]
-    # Every cell must have signed AND validated on WoA hardware: `sign` is the whole of
-    # `_woa-sign.yml`, validate job included, so a failed or skipped validation anywhere
-    # holds back the whole release rather than publishing a partial set.
-    if: ${{ !cancelled() && needs.sign.result == 'success' }}
+    needs: [resolve, select]
+    # Only the cells `select` chose, each of which signed AND validated on WoA hardware.
+    if: ${{ !cancelled() && needs.select.result == 'success' }}
     # contents: write for the release, id-token: write for the Charon OIDC tokens,
     # attestations: read to check the signing job's. Each job inside
     # `_woa-publish.yml` narrows this to what it alone needs.
@@ -157,6 +193,7 @@ jobs:
     with:
       channel: ${{ inputs.channel }}
       build-run-id: ${{ needs.resolve.outputs.build-run-id }}
+      cells: ${{ needs.select.outputs.labels }}
       release-justification: ${{ inputs.release-justification }}
       run-kitmaker-dry-run: ${{ inputs.run-kitmaker-dry-run }}
       run-kitmaker-release: ${{ inputs.run-kitmaker-release }}
@@ -167,12 +204,12 @@ jobs:
 
   verify:
     name: woa-${{ matrix.config.label }}-cu135-verify
-    needs: [resolve, publish]
+    needs: [select, publish]
     if: ${{ !cancelled() && needs.publish.outputs.published-wheels != '' }}
     strategy:
       fail-fast: false
       matrix:
-        config: ${{ fromJSON(needs.resolve.outputs.cells) }}
+        config: ${{ fromJSON(needs.select.outputs.cells) }}
     uses: ./.github/workflows/_woa-verify.yml
     with:
       runner-base: ${{ inputs.runner-base }}
@@ -181,3 +218,6 @@ jobs:
       channel: ${{ inputs.channel }}
       cell-files: ${{ toJSON(matrix.config.files) }}
       published-wheels: ${{ needs.publish.outputs.published-wheels }}
+      # Can be fewer than `select` chose: see Note [A cell cannot join its release late]
+      # in scripts/publish/github_release.py.
+      released-cells: ${{ needs.publish.outputs.released-cells }}

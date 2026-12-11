@@ -14,16 +14,43 @@ read the results. For the design and the locked decisions see
 
 ```
 prep (resolve pytorch ref)                        ubuntu-latest
-  └─ build  matrix(py311,py312,py313,py314,py314t) woa-arm64   ── each cell:
+  └─ build  matrix(py311,py312,py313,py314,py314t,py315,py315t) woa-arm64   ── each cell:
   │         vanilla → cuda_embed → torchaudio → torchvision → upload wheel artifact
-  └─ test   matrix(same cells)   [needs: build]    woa-arm64   ── each fans out N shards
+  └─ test   matrix(same cells)   [needs: build]    woa-arm64   ── per cell tier:
+       │    full  (py315,py315t)                  → N run_test.py shards
+       │    smoke (py311,py312,py313,py314,py314t) → one wheel smoke job
        └─ test-summary  (if: always())             ubuntu-latest
 ```
 
 - **`windows-woa-build-test.yml`** — the orchestrator (nightly schedule).
 - **`_woa-build.yml`** — reusable build workflow (one call per Python cell).
-- **`_woa-test.yml`** — reusable test workflow (one call per Python cell, internal shard matrix).
-- `py314t` is the free-threaded (no-GIL) 3.14 build and produces `cp314t` wheels.
+- **`_woa-test.yml`** — reusable test workflow (one call per Python cell). Its
+  `test-tier` input, set from the matrix cell's `tier`, selects the internal
+  shard matrix (`full`) or the single `smoke` job.
+- `py314t` and `py315t` are the free-threaded (no-GIL) builds and produce `cp314t` / `cp315t` wheels.
+
+### Test tiers
+
+Every Python version is built, but only the newest, regular and free-threaded, is tested in full:
+
+| Tier | Cells | What runs | Needs a pytorch checkout |
+| --- | --- | --- | --- |
+| `full` | `py315`, `py315t` | the `run_test.py` suite, `num-shards` shards | yes |
+| `smoke` | `py311`, `py312`, `py313`, `py314`, `py314t` | [`scripts/woa-smoke/wheel_smoke.py`](../scripts/woa-smoke/wheel_smoke.py) in one job | no |
+
+The smoke job installs the same wheels a full cell does (the shared
+`woa-install-wheels` action), then checks that the interpreter is the one the
+cell claims (including free-threading for `py314t`), torch is a CUDA 13.5 build
+with kernels for the runner's GPU, and cuBLAS (fp32/fp16/bf16), cuDNN, autograd,
+`torchvision.ops.nms` and a `torchaudio` spectrogram on CUDA agree with CPU. A
+missing extension wheel skips its check (the build job is already red); a
+present-but-broken one fails it.
+
+To move a version between tiers, edit its `tier` in the `config` matrix **and**
+`FULL_TEST_LABELS` at the top of `windows-woa-build-test.yml`, and the same
+`config` matrix in `_woa-pr-build-test.yml`, in one commit — PR runs use the
+nightly's tiers. `scripts/crcr/tests/test_workflow_contract.py` and
+`scripts/pr-gate/tests/test_woa_pr_pipeline.py` fail lint if they disagree.
 - `test` `needs: build`, so the whole build stage finishes before any test job
   starts — this also stops test jobs from starving the build stage on the shared
   runner pool.
@@ -41,8 +68,11 @@ fixed config:
 | Setting | Value | Meaning |
 | --- | --- | --- |
 | pytorch ref | `nightly` | `pytorch/pytorch` ref built + tested, resolved to a full commit SHA in `prep`. |
-| python versions | `3.13` (temporary) | Currently limited to **3.13 only**; the other cells (`3.11,3.12,3.14,3.14t`) are commented out in the orchestrator's matrix and will be re-enabled shortly (`3.14t` = free-threaded). |
-| shards | `4` | Test shard count; **must match** the `shard:` matrix length in `_woa-test.yml` (fixed for now; see plan section 4). |
+| python versions | `3.11,3.12,3.13,3.14,3.14t,3.15,3.15t` | Every enabled cell is built and tested at its matrix [tier](#test-tiers) (`t` = free-threaded). There is no version-subset input. |
+| shards | `4` | Shard count for **full-tier** cells; **must match** the `shard:` matrix length in `_woa-test.yml` (fixed for now; see plan section 4). Smoke-tier cells always run one job. |
+
+A nightly builds seven Python cells, then runs 4 shards each for `py315` and
+`py315t` plus five short smoke jobs, all on one shared pool.
 
 The `prep` job prints the resolved config to the run summary. Each build cell
 records the concrete pytorch commit into `built_pytorch_sha.txt` inside its wheel
@@ -78,8 +108,8 @@ pool must be provisioned to the contract in [plan section 10](./woa-ci-plan.md#1
 Summary:
 
 - **PowerShell 7 (`pwsh`)** and `ninja` on `PATH`; `git` with long-path support.
-- **Clean ARM64 CPython interpreters only** (`3.11`, `3.12`, `3.13`, `3.14` and the
-  free-threaded `3.14t` via `python3.14t.exe`) installed `--architecture arm64` by
+- **Clean ARM64 CPython interpreters only** (`3.11`, `3.12`, `3.13`, `3.14`, `3.15` and the
+  free-threaded `3.14t` / `3.15t` via `python3.14t.exe` / `python3.15t.exe`) installed `--architecture arm64` by
   the infra provisioner. **No pre-built venvs** — each job builds its own fresh,
   throwaway venv from the clean interpreter (`woa-create-venv`, under `C:\ci\woa\scratch\venv`,
   wiped by strict-clean), then installs a **role-scoped** dependency set from
@@ -87,6 +117,8 @@ Summary:
   - **build** → `woa-base.txt` + `woa-build.txt` (strict; build toolchain only).
   - **test** → `woa-base.txt` + `woa-test.txt` (strict harness) + `woa-test-extended.txt`
     (best-effort domain/ONNX/solver stack — a package with no win_arm64 wheel is skipped).
+  - **smoke** → `woa-base.txt` + `woa-test.txt` (strict); the smoke tier needs pytest,
+    not the extended stack `run_test.py` uses.
   - `woa-base.txt` is shared: both roles need it to build sdists / JIT cpp-extension
     tests + the runtime. Nothing a job installs persists to the next job (public-facing
     runners). Rust/Cargo is preinstalled so Rust-sdist deps (`tlparse`, `lintrunner`)
@@ -119,7 +151,8 @@ touched. All checkouts use `persist-credentials: false`.
 | Artifact | Produced by | Contents |
 | --- | --- | --- |
 | `woa-<pylabel>-cu135-<run_id>` | each build cell | the `cuda_embed` torch wheel + torchaudio + torchvision wheels + `built_pytorch_sha.txt` |
-| `test-reports-win-woa-arm64-<pylabel>-arm64-shard<N>-<run_id>-<attempt>` | each test shard | JUnit XML + `run_test.py` logs |
+| `test-reports-win-woa-arm64-<pylabel>-arm64-shard<N>-<run_id>-<attempt>` | each full-tier test shard | JUnit XML + `run_test.py` logs |
+| `test-reports-win-woa-arm64-<pylabel>-arm64-smoke-<run_id>-<attempt>` | each smoke-tier cell | `wheel-smoke.xml` (JUnit). Deliberately not `-shard<N>-`, so it stays out of the HUD test counts. |
 | `runner-diagnostics-woa-*` | build/test | runner diagnostics (best-effort) |
 
 The distributable torch wheel is the `cuda_embed` one; the test job installs it
@@ -204,7 +237,8 @@ step and [Timeout bounds](ci-details.md#timeout-bounds) for the x86 values.
 | A test file fails with `PER_PROCESS_TIMEOUT` | That file's process outlived the per-process bound. Its stack dump is in the shard log above the error; the file is attributed to `run_test.py` in the summary. |
 | `per-process bound NOT armed` warning | The shard has no per-file costs, so the bound self-disabled. Check the `Seed test-time stats` step. |
 | `Join-Path` / parser errors in a build/test step | The library needs `pwsh` 7 — confirm the step is `shell: pwsh` and `pwsh` is on the runner. |
-| A test cell is skipped | Its build cell produced no wheel (the build failed for that Python). Every Python cell always runs — there is no version-subset input. |
+| A test cell is skipped | Its build cell produced no wheel (the build failed for that Python). Every Python cell always runs — there is no version-subset input. Within a cell, the jobs of the *other* tier (`smoke` in a full cell; `shard plan` / `test (shard …)` in a smoke cell) are always skipped — that is expected. |
+| A smoke job fails | Its step summary lists the failing check from `wheel-smoke.xml`. An interpreter / `Py_GIL_DISABLED` mismatch means the cell installed a wheel for the wrong Python; a kernel-arch failure means the runner's GPU is not in `cuda-arch-list`; an op mismatch against CPU is a real numerical or kernel regression for that version. |
 
 ## Development
 

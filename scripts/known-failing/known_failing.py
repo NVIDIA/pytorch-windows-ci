@@ -192,7 +192,7 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
         Entry(
             reason=(
                 "cudnn_extension: needs the cuDNN headers, a dependency (cudnn.h not found); "
-                "cuda_archflags: built for sm_120 where sm_121 is expected; debug required"
+                "cuda_archflags: test bug, expects sm_120 but the wheel is built for sm_121; test fix pending upstream"
             ),
             jobs=("woa",),
             tests=(

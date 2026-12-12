@@ -167,8 +167,8 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
     # Upstream run_test.py's Windows SM89+ blocklist hides these files on every cell today,
     # so these entries change nothing yet. They keep x86 as it is once the blocklist drops
     # them: they passed on WoA sm121, but nobody has run them on x86 RTX since the blocklist
-    # was added. run_test.py --exclude is a prefix match, so "test_nn" also covers test_nnapi,
-    # as the blocklist entry does.
+    # was added. test_jiterator is hidden by the blocklist's "test_jit" prefix entry.
+    "test_jiterator": Entry(reason="Not yet run on x86 RTX since leaving the Windows blocklist", jobs=("x86",)),
     "test_modules": Entry(reason="Not yet run on x86 RTX since leaving the Windows blocklist", jobs=("x86",)),
     "test_nn": Entry(reason="Not yet run on x86 RTX since leaving the Windows blocklist", jobs=("x86",)),
     "nn/test_convolution": Entry(reason="Not yet run on x86 RTX since leaving the Windows blocklist", jobs=("x86",)),

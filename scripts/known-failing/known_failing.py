@@ -148,6 +148,13 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
         reason="needs triton-windows",
         tests=("InductorWarningTests::test_trivial_matmul_compile_no_user_warning",),
     ),
+    "test_rounded_conversion": Entry(
+        reason=(
+            "needs triton-windows: added by pytorch/pytorch#202753 without a "
+            "requires-Triton guard"
+        ),
+        tests=("TestRoundedConversionCUDA::test_compile_cuda",),
+    ),
 
     # ---- x86 only ----
     "test_multiprocessing": Entry(

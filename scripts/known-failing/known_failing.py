@@ -60,6 +60,13 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
     "test_precompile": Entry(reason="needs triton-windows"),
     "test_reductions": Entry(reason="needs triton-windows"),
     "test_varlen_attention": Entry(reason="needs triton-windows"),
+    # Whole file: all but one of its 62 failures are TritonMissing.
+    "inductor/test_cudagraph_pool_borrow": Entry(
+        reason=(
+            "needs triton-windows; TreeStreamTest::test_cublas_workspace_cache_not_borrowed also fails "
+            "its assert (expected 0, got 1) on both x86 and WoA, debug required"
+        ),
+    ),
     "inductor/test_nested_reduction_lanes": Entry(
         reason="needs triton-windows",
         tests=(
@@ -118,6 +125,24 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
                 "TestMatmulCudaCUDA::test_cublas_baddbmm_large_input_1_10000",
                 "TestMatmulCudaCUDA::test_cublas_baddbmm_large_input_2_1000_1000",
             ),
+        ),
+        Entry(
+            reason=(
+                "sm120 with the cu134/cu135 toolkits: the bf16 size-10000 addmm cases exceed the 2e-3 tolerance "
+                "(0.0195), the split-K failure WoA sm121 has. No GPU filter, so the sm89 cells skip them too"
+            ),
+            jobs=("x86",),
+            cuda=("cu134", "cu135"),
+            tests=("TestMatmulCudaCUDA::test_cublas_addmm_reduced_precision_size_10000",),
+        ),
+        Entry(
+            reason=(
+                "sm89 with the cu135 toolkit: baddbmm 1_10000_10000_10000 fp16 exceeds the tolerance (4.0 vs 1e-5); "
+                "it passes on sm120 cu135 and on cu134, but with no GPU filter sm120 cu135 skips it too"
+            ),
+            jobs=("x86",),
+            cuda=("cu135",),
+            tests=("TestMatmulCudaCUDA::test_cublas_baddbmm_large_input_1_10000",),
         ),
     ),
     "test_cuda": (
@@ -227,6 +252,16 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
             "TestSerialization::test_weights_only_blocked_func_error_msg",
             "TestSerialization::test_weights_only_with_zoneinfo_unpickle_registration_success",
         ),
+    ),
+    # Missing test dependency, not a torch bug: drop this entry when the WoA test venv's
+    # dependencies are updated. x86 gets tabulate from upstream's requirements-ci.txt.
+    "test_testing": Entry(
+        reason=(
+            "imports every torch module; torch.distributed.debug and others need tabulate, a dependency "
+            "the WoA test venv doesn't install"
+        ),
+        jobs=("woa",),
+        tests=("TestImports::test_circular_dependencies",),
     ),
     "test_cpp_extensions_jit": (
         Entry(

@@ -337,7 +337,8 @@ def test_the_nightly_publishes_its_own_run(nightly: dict) -> None:
 
 def release_publication(**context: object) -> dict | None:
     """What the release workflow's `publication` job would be called with, or None if skipped."""
-    context = {"needs.build.result": "success", "needs.prep.outputs.go": "true", **context}
+    context = {"needs.approve.result": "success", "needs.build.result": "success",
+               "needs.prep.outputs.go": "true", **context}
     job = load(RELEASE)["jobs"]["publication"]
     if not evaluate(job["if"], context):
         return None
@@ -367,9 +368,14 @@ def test_nothing_publishes_unless_the_request_said_go(go: str | None) -> None:
     assert release_publication(**requested("release", **{"needs.prep.outputs.go": go})) is None
 
 
+@pytest.mark.parametrize("result", ["failure", "cancelled", "skipped"])
+def test_nothing_publishes_without_the_approval(result: str) -> None:
+    assert release_publication(**requested("release", **{"needs.approve.result": result})) is None
+
+
 def test_release_publication_follows_the_builds_not_the_tests() -> None:
     job = load(RELEASE)["jobs"]["publication"]
-    assert job["needs"] == ["prep", "build"]
+    assert job["needs"] == ["prep", "approve", "build"]
     assert "conclusion" not in squash(job["if"])
     assert release_publication(**requested("release", **{"needs.build.result": "failure"}))
     assert release_publication(**requested("release", **{"needs.build.result": "skipped"})) is None

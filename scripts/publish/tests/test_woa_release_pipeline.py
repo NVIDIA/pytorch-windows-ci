@@ -73,7 +73,31 @@ def as_on_the_release_path(with_: dict, drop: dict | None = None) -> dict:
 
 
 def test_the_release_workflow_has_no_hud_reporting(release: dict) -> None:
-    assert set(release["jobs"]) == {"prep", "build", "test", "publication", "test-summary"}
+    assert set(release["jobs"]) == {"prep", "approve", "build", "test", "publication", "test-summary"}
+
+
+def needs(job: dict) -> list[str]:
+    value = job.get("needs", [])
+    return [value] if isinstance(value, str) else value
+
+
+def test_one_approval_comes_before_anything_is_built_or_published(release: dict) -> None:
+    """See the approve job's comment."""
+    jobs = release["jobs"]
+    approve = jobs["approve"]
+    assert approve["environment"] == "woa-release-approval"
+    assert needs(approve) == ["prep"] and approve["if"] == "needs.prep.outputs.go == 'true'"
+    assert approve["runs-on"] == "ubuntu-latest" and approve["permissions"] == {}
+    assert "uses" not in approve and "secrets" not in approve
+    assert [name for name, job in jobs.items() if "environment" in job] == ["approve"]
+
+    def upstream(name: str) -> set[str]:
+        return {n for direct in needs(jobs[name]) for n in {direct, *upstream(direct)}}
+
+    for name in set(jobs) - {"prep", "approve"}:
+        assert "approve" in upstream(name), name
+    assert "approve" in needs(jobs["build"]) and "approve" in needs(jobs["publication"])
+    assert "needs.approve.result == 'success'" in jobs["publication"]["if"]
 
 
 def test_it_runs_on_a_schedule_and_takes_no_inputs(release: dict) -> None:

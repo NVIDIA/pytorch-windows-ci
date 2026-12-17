@@ -10,13 +10,15 @@ name: windows-woa-release
 # There is no input. What to release is the reviewed request file
 # `.github/woa-release.json`: the daily schedule reads it, and builds nothing
 # unless it asks for a release that has not run yet. So a release starts by
-# merging a PR to that file, and publishing waits for an approval on the
-# `woa-publish-release` environment. See docs/woa-wheel-publishing.md and the
-# Notes in scripts/publish/release_request.py.
+# merging a PR to that file, and the run then waits for one approval on the
+# `woa-release-approval` environment before it builds anything. See
+# docs/woa-wheel-publishing.md and the Notes in scripts/publish/release_request.py.
 #
 # Shape:
 #
 #   prep         read the request: go, or end here
+#     |
+#   approve      the release's one human approval
 #     |
 #   build        the nightly's matrix, from the request's commits, dateless versions
 #     +-> test          the nightly's matrix
@@ -32,10 +34,11 @@ on:
   # No `workflow_call` and no `pull_request`: nothing a PR can reach may call
   # a workflow that holds publication scope.
   schedule:
-    # Daily; a day with nothing to do ends in `prep` on a hosted runner. Away
-    # from the nightly's 09:50 so the two are told apart. They share the arm64
-    # pool, so a release run queues behind whatever the nightly left there.
-    - cron: "30 13 * * *"
+    # Daily; a day with nothing to do ends in `prep` on a hosted runner. 14:00
+    # IST, so the approval below lands while its reviewers are at work, and
+    # ahead of the nightly's 09:50 UTC. The two share the arm64 pool, so a
+    # release run queues behind whatever the nightly left there.
+    - cron: "30 8 * * *"
   # Manual/workflow_dispatch is intentionally NOT offered for this repo.
 
 # One release run at a time. A run waiting on its environment approval holds
@@ -109,9 +112,44 @@ jobs:
           retention-days: 90
           overwrite: true
 
+  # ===========================================================================
+  # The release's one human approval, before anything is built. Gating is
+  # GitHub's own: `woa-release-approval` carries the required reviewers, the run
+  # parks in `waiting` until one approves, and a rejection skips everything
+  # below. The reviewers approve the request as prep resolved it - shown in
+  # prep's summary - not the wheels: from here on build_run.py, select_cells.py,
+  # github_release.py and the Kitmaker dry run decide whether anything ships.
+  # So `woa-publish-release` carries no reviewers of its own, and the jobs that
+  # use it run unattended.
+  #
+  # Every job that holds publication scope needs this one, so nothing reaches
+  # the `release` channel unapproved. The environment holds no secrets and the
+  # job no permissions. Hosted, so a pending approval occupies no build pool;
+  # the wait is bounded by GitHub's 30-day cap on a pending deployment.
+  # ===========================================================================
+  approve:
+    name: approve the release
+    needs: prep
+    if: needs.prep.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: woa-release-approval
+    permissions: {}
+    steps:
+      - name: Note what was approved
+        shell: bash
+        env:
+          CHANNEL: ${{ needs.prep.outputs.channel }}
+          PACKAGES: ${{ needs.prep.outputs.packages }}
+          TORCH_VERSION: ${{ needs.prep.outputs.torch-version }}
+          PYTORCH_REF: ${{ needs.prep.outputs.pytorch-ref }}
+        run: |
+          echo "Approved: ${PACKAGES} for torch ${TORCH_VERSION} (pytorch ${PYTORCH_REF}) on the '${CHANNEL}' channel."
+          echo "The approver is in this run's review history."
+
   build:
     name: woa-${{ matrix.config.label }}-cu135-build
-    needs: prep
+    needs: [prep, approve]
     if: needs.prep.outputs.go == 'true'
     strategy:
       fail-fast: false
@@ -172,9 +210,9 @@ jobs:
 
   # ===========================================================================
   # Sign and publish this run's wheels on the channel the request names. As in
-  # the nightly it needs only the builds; the tests run once it is done, so the
-  # `woa-publish-release` environment's reviewers approve on the build and the
-  # signed-wheel validation's smoke tests, not the full test suite.
+  # the nightly it needs only the builds - and the approval; the tests run once
+  # it is done, so publication rests on the build and the signed-wheel
+  # validation's smoke tests, not the full test suite.
   #
   #   rehearsal   draft GitHub Release; nothing is published
   #   release     immutable GitHub Release, Kitmaker dry run, then production
@@ -183,8 +221,8 @@ jobs:
   # ===========================================================================
   publication:
     name: sign and publish
-    needs: [prep, build]
-    if: ${{ !cancelled() && needs.build.result != 'skipped' && needs.prep.outputs.go == 'true' }}
+    needs: [prep, approve, build]
+    if: ${{ !cancelled() && needs.approve.result == 'success' && needs.build.result != 'skipped' && needs.prep.outputs.go == 'true' }}
     # The group every caller of `_woa-sign-publish.yml` holds; see its header.
     concurrency:
       group: windows-woa-publish-${{ github.run_id }}

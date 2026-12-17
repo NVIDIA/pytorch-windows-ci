@@ -11,9 +11,9 @@ request asks for a release that has not run yet.
 Note [A release is a reviewed commit, not a button]
     The public repository allows no manual runs. A request file on the default
     branch is reviewed like any other change, names the exact commits to build,
-    and keeps its history in git. The go-ahead to publish stays with people:
-    the `woa-publish-release` environment's required reviewers approve the run
-    before anything is released.
+    and keeps its history in git. The go-ahead stays with people: the
+    `woa-release-approval` environment's required reviewers approve each run,
+    once, after this reads the request and before anything is built.
 
 Note [The request names commits, and the refs must agree]
     Each source is given as a ref (normally the release tag) and the full SHA

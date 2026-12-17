@@ -71,6 +71,15 @@ Note [Only the public repository releases]
     `nvtorch_oot` under the names this repository needs, permanently. So `publish: release` is refused
     outside `--release-repository`, and only `rehearsal` (a draft GitHub
     Release, nothing published) can run elsewhere.
+
+Note [A request names what it ships]
+    The optional `packages` list (default all three, torch always) is what the
+    release signs and publishes; see Note [A release may ship torch alone] in
+    wheel_repack.py. Every package is still built and tested from the request's
+    commits. An extension left out is pinned to the request's version of it,
+    which must already be on `nvtorch_oot`: validation installs that wheel
+    beside the new torch, so prep refuses a pin the index does not have.
+    Only the shipped packages can conflict with the index.
 """
 
 from __future__ import annotations
@@ -98,6 +107,7 @@ SOURCES = {
     "torchvision": "pytorch/vision",
 }
 KEYS = ("schema_version", "publish", "attempt", "expires", "justification", *SOURCES)
+OPTIONAL_KEYS = ("packages",)
 # See Note [The request names commits, and the refs must agree].
 A0_ON_RELEASE = {"pytorch"}
 SOURCE_KEYS = ("version", "ref", "sha")
@@ -137,7 +147,7 @@ def parse(text: str) -> dict:
         raise RequestError(f"the request is not valid JSON: {err}") from None
     if not isinstance(data, dict):
         raise RequestError("the request must be a JSON object")
-    unknown = sorted(set(data) - set(KEYS))
+    unknown = sorted(set(data) - set(KEYS) - set(OPTIONAL_KEYS))
     if unknown:
         raise RequestError(f"unknown keys in the request: {unknown}")
     if data.get("schema_version") != 1:
@@ -170,9 +180,28 @@ def parse(text: str) -> dict:
             problems.append(f"{name}.ref is not a plain branch or tag name (e.g. v2.16.0): {source['ref']!r}")
         if not _SHA.match(str(source["sha"])):
             problems.append(f"{name}.sha must be a full 40-hex commit SHA, got {source['sha']!r}")
+    if "packages" in data:
+        named = data["packages"]
+        known = set(PACKAGES.values())
+        if (not isinstance(named, list) or not all(isinstance(p, str) for p in named)
+                or len(set(named)) != len(named) or not set(named) <= known or "torch" not in named):
+            problems.append(f"packages must be a list of distinct names from {sorted(known)} that includes "
+                            f"torch, got {named!r}; see Note [A request names what it ships]")
     if problems:
         raise RequestError("; ".join(problems))
     return data
+
+
+def shipped(request: dict) -> list[str]:
+    """The packages the release publishes, in the order of `PACKAGES`."""
+    named = request.get("packages", list(PACKAGES.values()))
+    return [package for package in PACKAGES.values() if package in named]
+
+
+def companions(request: dict) -> list[str]:
+    """Exact pins of the extensions not shipped; see Note [A request names what it ships]."""
+    return [f"{package}=={request[name]['version']}+{LOCAL_VERSION}"
+            for name, package in PACKAGES.items() if package not in shipped(request)]
 
 
 def digest(request: dict) -> str:
@@ -263,9 +292,20 @@ def index_conflicts(request: dict, *, list_index: Callable[[str], list[str]]) ->
     """See Note [A filename the index already has cannot be released]."""
     found = []
     for name, package in PACKAGES.items():
-        prefix = f"{package}-{request[name]['version']}+{LOCAL_VERSION}-"
-        found += [filename for filename in list_index(package) if filename.startswith(prefix)]
+        if package in shipped(request):
+            prefix = f"{package}-{request[name]['version']}+{LOCAL_VERSION}-"
+            found += [filename for filename in list_index(package) if filename.startswith(prefix)]
     return sorted(found)
+
+
+def missing_companions(request: dict, *, list_index: Callable[[str], list[str]]) -> list[str]:
+    """The companion pins the index has no wheel for; see Note [A request names what it ships]."""
+    missing = []
+    for pin in companions(request):
+        package, _, version = pin.partition("==")
+        if not any(filename.startswith(f"{package}-{version}-") for filename in list_index(package)):
+            missing.append(pin)
+    return missing
 
 
 def index_files(package: str, opener=urllib.request.urlopen) -> list[str]:
@@ -324,6 +364,8 @@ def outputs(request: dict, decision: Decision) -> dict[str, str]:
             "torchaudio-ref": request["torchaudio"]["sha"],
             "torchvision-version": request["torchvision"]["version"],
             "torchvision-ref": request["torchvision"]["sha"],
+            "packages": " ".join(shipped(request)),
+            "companions": " ".join(companions(request)),
         }
     return out
 
@@ -335,10 +377,13 @@ def summary(request: dict, decision: Decision) -> str:
                   f"| publish | `{request['publish']}` |",
                   f"| attempt | `{request['attempt']}` |",
                   f"| expires | `{request['expires']}` |",
-                  f"| request digest | `{digest(request)}` |"]
+                  f"| request digest | `{digest(request)}` |",
+                  f"| ships | `{' '.join(shipped(request))}` |"]
         for name in SOURCES:
             source = request[name]
             lines.append(f"| {name} | `{source['version']}` from `{source['ref']}` @ `{source['sha']}` |")
+        if pins := companions(request):
+            lines.append(f"| companions | `{' '.join(pins)}` |")
     return "\n".join(lines) + "\n"
 
 
@@ -368,6 +413,9 @@ def main(argv: list[str] | None = None) -> int:
                 if request["publish"] == "release":
                     raise RequestError(message)
                 print(f"::warning title=release request::{message}")
+            if missing := missing_companions(request, list_index=index_files):
+                raise RequestError(f"{INDEX} has no wheel for {', '.join(missing)}, which the release would be "
+                                   "validated beside; see Note [A request names what it ships]")
     except (RequestError, BuildRunError, OSError) as err:
         print(f"::error title=release request::{err}", file=sys.stderr)
         return 1

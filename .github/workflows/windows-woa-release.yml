@@ -70,6 +70,8 @@ jobs:
       torchaudio-ref: ${{ steps.request.outputs.torchaudio-ref }}
       torchvision-version: ${{ steps.request.outputs.torchvision-version }}
       torchvision-ref: ${{ steps.request.outputs.torchvision-ref }}
+      packages: ${{ steps.request.outputs.packages }}
+      companions: ${{ steps.request.outputs.companions }}
       num-shards: ${{ steps.request.outputs.num-shards }}
     steps:
       - name: Checkout repository (for the request and prep scripts)
@@ -197,6 +199,9 @@ jobs:
       # release publishes every cell or none] in scripts/publish/build_run.py.
       python-versions: "3.11,3.12,3.13,3.14,3.14t,3.15,3.15t"
       release-justification: ${{ needs.prep.outputs.justification }}
+      # See Note [A request names what it ships] in scripts/publish/release_request.py.
+      packages: ${{ needs.prep.outputs.packages }}
+      companions: ${{ needs.prep.outputs.companions }}
       run-kitmaker-dry-run: ${{ needs.prep.outputs.channel == 'release' }}
       run-kitmaker-release: ${{ needs.prep.outputs.channel == 'release' }}
       runner-base: woa-arm64

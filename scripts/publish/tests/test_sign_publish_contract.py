@@ -43,6 +43,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS = ROOT / ".github" / "workflows"
+WOA_BUILD = ROOT / "tools" / "woa-build"
 PUBLISH_SCRIPTS = ROOT / "scripts" / "publish"
 
 sys.path.insert(0, str(PUBLISH_SCRIPTS))
@@ -741,6 +742,30 @@ def test_every_stage_uses_the_resolved_cells_and_build_run(flow: dict) -> None:
     assert jobs["verify"]["strategy"]["matrix"]["config"] == "${{ fromJSON(needs.select.outputs.cells) }}"
     assert jobs["sign"]["with"]["build-run-id"] == "${{ needs.resolve.outputs.build-run-id }}"
     assert jobs["publish"]["with"]["build-run-id"] == "${{ needs.resolve.outputs.build-run-id }}"
+
+
+def test_every_stage_ships_and_checks_the_same_packages(flow: dict, sign: dict, publish: dict, verify: dict) -> None:
+    """See Note [A release may ship torch alone] in wheel_repack.py."""
+    jobs = flow["jobs"]
+    for stage, workflow in (("sign", sign), ("publish", publish), ("verify", verify)):
+        inputs = on(workflow)["workflow_call"]["inputs"]
+        assert inputs["packages"]["default"] == on(flow)["workflow_call"]["inputs"]["packages"]["default"] \
+            == "torch torchaudio torchvision"
+        assert jobs[stage]["with"]["packages"] == "${{ inputs.packages }}"
+    for stage in ("sign", "verify"):
+        assert jobs[stage]["with"]["companions"] == "${{ inputs.companions }}"
+    assert '--packages "$env:PACKAGES"' in step_named(sign, "sign", "Unpack wheels for signing")["run"]
+    validate = step_named(sign, "validate", "Validate signed wheels on WoA hardware")
+    assert '-Packages "$env:PACKAGES" -Companions "$env:COMPANIONS"' in squash(validate["run"])
+    assert validate["env"]["PACKAGES"] == "${{ inputs.packages }}"
+    recheck = step_named(sign, "sign", "Verify signatures in the repacked wheels")
+    validator = (WOA_BUILD / "validate-signed-wheels.ps1").read_text(encoding="utf-8")
+    assert recheck["env"]["PACKAGES"] == "${{ inputs.packages }}"
+    for source, packages in ((recheck["run"], "$env:PACKAGES"), (validator, "$Packages")):
+        assert f"$shipped = @({packages} -split '[\\s,]+' | Where-Object {{ $_ }})" in source
+        assert "-ExpectedWheelCount $shipped.Count" in source
+    release = next(s for s in steps(publish, "github-release") if "github_release.py" in str(s.get("run", "")))
+    assert '--packages "$PACKAGES"' in release["run"] and release["env"]["PACKAGES"] == "${{ inputs.packages }}"
 
 
 @pytest.mark.parametrize("caller", CALLERS)

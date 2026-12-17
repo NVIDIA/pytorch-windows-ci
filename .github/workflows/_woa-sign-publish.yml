@@ -56,6 +56,16 @@ on:
         type: string
         required: false
         default: ""
+      packages:
+        description: "What each cell ships, space-separated; torch always. See Note [A release may ship torch alone] in scripts/publish/wheel_repack.py."
+        type: string
+        required: false
+        default: "torch torchaudio torchvision"
+      companions:
+        description: "Exact pins (e.g. `torchvision==0.29.2+cu135`) of the extensions not shipped, smoke-tested from the index beside the new torch."
+        type: string
+        required: false
+        default: ""
       run-kitmaker-dry-run:
         type: boolean
         required: false
@@ -144,6 +154,8 @@ jobs:
       # those patterns off the unsigned build artifacts.
       signed-artifact: woa-${{ matrix.config.label }}-cu135-signed-${{ github.run_id }}
       validation-artifact: woa-${{ matrix.config.label }}-cu135-validation-${{ github.run_id }}
+      packages: ${{ inputs.packages }}
+      companions: ${{ inputs.companions }}
 
   # `needs.sign.result` is `failure` as soon as any one cell fails, so it cannot pick the
   # cells to release. This job runs whatever that result is, reads each cell's own sign
@@ -196,6 +208,7 @@ jobs:
       channel: ${{ inputs.channel }}
       build-run-id: ${{ needs.resolve.outputs.build-run-id }}
       cells: ${{ needs.select.outputs.labels }}
+      packages: ${{ inputs.packages }}
       release-justification: ${{ inputs.release-justification }}
       run-kitmaker-dry-run: ${{ inputs.run-kitmaker-dry-run }}
       run-kitmaker-release: ${{ inputs.run-kitmaker-release }}
@@ -223,3 +236,5 @@ jobs:
       # Can be fewer than `select` chose: see Note [A cell cannot join its release late]
       # in scripts/publish/github_release.py.
       released-cells: ${{ needs.publish.outputs.released-cells }}
+      packages: ${{ inputs.packages }}
+      companions: ${{ inputs.companions }}

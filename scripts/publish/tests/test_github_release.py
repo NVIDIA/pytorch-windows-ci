@@ -180,6 +180,19 @@ def test_check_evidence_refuses_an_unvalidated_set(tmp_path: Path, kwargs: dict,
         gr.check_evidence(gr.collect_assets(tmp_path))
 
 
+def test_check_evidence_accepts_a_torch_only_set_when_asked(tmp_path: Path) -> None:
+    write_cell(tmp_path, packages=("torch",))
+    evidence = gr.check_evidence(gr.collect_assets(tmp_path), packages=("torch",))
+    assert evidence["packages"] == ("torch",)
+    assert [a.name for a in evidence["assets"] if a.name.endswith(".whl")] == [wheel_name("torch")]
+
+
+def test_a_torch_only_release_refuses_extension_wheels(tmp_path: Path) -> None:
+    write_cell(tmp_path)
+    with pytest.raises(ValueError, match="expected"):
+        gr.check_evidence(gr.collect_assets(tmp_path), packages=("torch",))
+
+
 def test_check_evidence_refuses_a_missing_report(tmp_path: Path) -> None:
     write_cell(tmp_path)
     (tmp_path / "validation-py313.json").unlink()

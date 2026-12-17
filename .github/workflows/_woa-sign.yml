@@ -56,6 +56,16 @@ on:
         description: "Artifact name for the WoA validation report."
         type: string
         required: true
+      packages:
+        description: "The packages signed and shipped, space-separated; see Note [A release may ship torch alone] in scripts/publish/wheel_repack.py."
+        type: string
+        required: false
+        default: "torch torchaudio torchvision"
+      companions:
+        description: "Exact pins of the extensions not shipped, smoke-tested from nvtorch_oot beside the signed torch."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -129,7 +139,9 @@ jobs:
         run: python oot/scripts/publish/digests.py check --dir incoming --expected-env UNSIGNED_FILES
 
       - name: Unpack wheels for signing
-        run: python oot/scripts/publish/wheel_repack.py unpack --wheel-dir incoming --work-dir "$env:RUNNER_TEMP\sign"
+        env:
+          PACKAGES: ${{ inputs.packages }}
+        run: python oot/scripts/publish/wheel_repack.py unpack --wheel-dir incoming --work-dir "$env:RUNNER_TEMP\sign" --packages "$env:PACKAGES"
 
       - name: Authenticate to Azure with GitHub OIDC
         uses: azure/login@a641126d1b8aa4d1fa005f4f92df94a3a4c4c906 # v3.1.0
@@ -167,8 +179,10 @@ jobs:
       - name: Verify signatures in the repacked wheels
         env:
           EXPECTED_SUBJECT: ${{ vars.WOA_EXPECTED_SIGNER_SUBJECT }}
+          PACKAGES: ${{ inputs.packages }}
         run: |
-          ./oot/tools/woa-build/verify-wheel-signatures.ps1 -WheelDir signed `
+          $shipped = @($env:PACKAGES -split '[\s,]+' | Where-Object { $_ })
+          ./oot/tools/woa-build/verify-wheel-signatures.ps1 -WheelDir signed -ExpectedWheelCount $shipped.Count `
             -ReportPath "signed/signature-report-${{ inputs.python-label }}.json" `
             -ExpectedSubject "$env:EXPECTED_SUBJECT"
 
@@ -309,11 +323,13 @@ jobs:
       - name: Validate signed wheels on WoA hardware
         env:
           EXPECTED_SUBJECT: ${{ vars.WOA_EXPECTED_SIGNER_SUBJECT }}
+          PACKAGES: ${{ inputs.packages }}
+          COMPANIONS: ${{ inputs.companions }}
         run: |
           ./oot/tools/woa-build/validate-signed-wheels.ps1 -WheelDir signed `
             -VenvActivate "${{ steps.venv.outputs.venv-activate }}" `
             -ReportPath "validation/validation-${{ inputs.python-label }}.json" `
-            -ExpectedSubject "$env:EXPECTED_SUBJECT"
+            -ExpectedSubject "$env:EXPECTED_SUBJECT" -Packages "$env:PACKAGES" -Companions "$env:COMPANIONS"
 
       # Uploaded on failure too: the publish job reads `status`, so a failed report can
       # never be mistaken for a pass, and it is the record of why the cell was held back.

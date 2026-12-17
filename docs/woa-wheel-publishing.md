@@ -252,6 +252,7 @@ that has not run yet. Releasing is merging a reviewed PR to the file; publishing
 | `attempt` | any change to the request makes it new; bump this to build an unchanged request again |
 | `expires` | the last day the request may run, at most 60 days ahead |
 | `justification` | one line, recorded in the release notes |
+| `packages` | optional; what the release signs and publishes, default `["torch", "torchaudio", "torchvision"]`, always including `torch`. Every package is still built and tested. Each extension left out is pinned to its `version` above (`torchvision==0.29.2+cu135`), which must already be on `nvtorch_oot`: signing validation and post-publication verification install that wheel beside the new torch. Use `["torch"]` when the extensions' current wheels already serve the new torch |
 
 What `prep` (`scripts/publish/release_request.py`) decides:
 

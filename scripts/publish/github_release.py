@@ -101,6 +101,7 @@ from pathlib import Path
 from typing import Callable
 
 import kitmaker
+import wheel_repack
 import wheel_tags
 
 ASSET_SIZE_LIMIT = 2 * 1024**3
@@ -208,10 +209,13 @@ def collect_assets(asset_dir: Path) -> list[Asset]:
     return assets
 
 
-def check_evidence(assets: list[Asset], *, cells: list[str] | set[str] | None = None) -> dict:
+def check_evidence(assets: list[Asset], *, cells: list[str] | set[str] | None = None,
+                   packages: tuple[str, ...] = PACKAGES) -> dict:
     """Cross-check wheels against manifest, signature and validation reports.
 
-    With `cells`, the evidence must come from exactly those cells. Returns the
+    Every cell's manifest must hold exactly `packages`; see Note [A release may
+    ship torch alone] in wheel_repack.py. With `cells`, the evidence must come
+    from exactly those cells. Returns the
     cells, the torch version and the pytorch source SHAs for the release notes,
     and `assets`: the set to publish, with one copy of each filename. See
     Note [Only a validated set is publishable] and
@@ -259,10 +263,10 @@ def check_evidence(assets: list[Asset], *, cells: list[str] | set[str] | None = 
             problems.append(f"cell {cell}: {problem}")
         elif interpreter and cell != _cell_of(interpreter):
             problems.append(f"cell {cell}: torch is built for {interpreter}")
-        packages = set()
+        found = set()
         for wheel in manifest.get("wheels", []):
             name, signed = wheel.get("filename"), wheel.get("signed_sha256")
-            packages.add(wheel.get("package"))
+            found.add(wheel.get("package"))
             if interpreter and _WHEEL.match(name or "") and not interpreter.installs(name):
                 problems.append(f"cell {cell}: {name} does not install on its torch's {interpreter}")
             copies = by_name.get(name)
@@ -281,8 +285,8 @@ def check_evidence(assets: list[Asset], *, cells: list[str] | set[str] | None = 
                 torch_versions.add(wheel.get("version", ""))
             covered.add((name, asset.sha256))
             chosen.setdefault(name, (cell, asset))
-        if packages != set(PACKAGES):
-            problems.append(f"cell {cell}: expected {list(PACKAGES)}, manifest has {sorted(p for p in packages if p)}")
+        if found != set(packages):
+            problems.append(f"cell {cell}: expected {list(packages)}, manifest has {sorted(p for p in found if p)}")
 
     uncovered = sorted(a.name for a in assets if _WHEEL.match(a.name) and (a.name, a.sha256) not in covered)
     if uncovered:
@@ -294,6 +298,7 @@ def check_evidence(assets: list[Asset], *, cells: list[str] | set[str] | None = 
     published = [a for a in assets if not _WHEEL.match(a.name)] + [asset for _, asset in chosen.values()]
     return {
         "cells": sorted(evidence),
+        "packages": packages,
         "torch_version": next(iter(torch_versions)),
         "pytorch_shas": pytorch_shas,
         "build_runs": build_runs,
@@ -335,7 +340,7 @@ def as_released(assets: list[Asset], evidence: dict, release: dict, tag: str) ->
     late = sorted(chosen - released, key=_cell_order)
     print(f"::warning title=github release::{late} passed after release {tag} was published without them; "
           "an immutable release cannot take new assets, so they are left out of it")
-    return check_evidence(cells_assets(assets, released), cells=released)
+    return check_evidence(cells_assets(assets, released), cells=released, packages=evidence["packages"])
 
 
 def verify_release(
@@ -403,7 +408,7 @@ def render_notes(*, channel: str, tag: str, evidence: dict, assets: list[Asset],
         lines += ["", f"Release justification: {justification}"]
     lines += ["", "| Wheel | SHA-256 |", "| --- | --- |"]
     lines += [f"| `{a.name}` | `{a.sha256}` |" for a in assets if _WHEEL.match(a.name)]
-    lines += ["", "Install once published through Kitmaker:", "", f"    python -m pip install torch torchvision torchaudio --extra-index-url {index}"]
+    lines += ["", "Install once published through Kitmaker:", "", f"    python -m pip install {' '.join(evidence['packages'])} --extra-index-url {index}"]
     return "\n".join(lines) + "\n"
 
 
@@ -474,6 +479,7 @@ def publish(
     date: datetime,
     index_digest: Callable[[str, str], str | None],
     cells: list[str] | None = None,
+    packages: tuple[str, ...] = PACKAGES,
     poll_attempts: int = 12,
     poll_seconds: float = 5.0,
     sleep: Callable[[float], None] = time.sleep,
@@ -483,7 +489,7 @@ def publish(
     if channel == "release" and not justification.strip():
         raise ValueError("a release publication needs a non-empty justification")
     collected = collect_assets(asset_dir)
-    evidence = check_evidence(collected, cells=cells)
+    evidence = check_evidence(collected, cells=cells, packages=packages)
     assets = evidence["assets"]
     # Every cell must have been built by the one run this publication was resolved
     # against: a mixed set, or wheels from another build, is refused.
@@ -546,6 +552,7 @@ def publish(
         "build_run_id": build_run_id,
         "torch_version": evidence["torch_version"],
         "cells": evidence["cells"],
+        "packages": list(evidence["packages"]),
         "shared_from": evidence["shared"],
         "published_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
         "assets": [
@@ -572,6 +579,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--run-id", required=True)
     parser.add_argument("--build-run-id", required=True, help="the windows-woa-build-test run that built the wheels")
     parser.add_argument("--cells", required=True, help="space-separated labels of the cells select_cells.py chose")
+    parser.add_argument("--packages", default=" ".join(PACKAGES),
+                        help="what each cell ships; see Note [A release may ship torch alone] in wheel_repack.py")
     parser.add_argument("--justification", default="")
     parser.add_argument("--report", type=Path, required=True)
     args = parser.parse_args(argv)
@@ -590,6 +599,7 @@ def main(argv: list[str] | None = None) -> int:
             date=datetime.now(timezone.utc),
             index_digest=release_index_digest,
             cells=args.cells.split(),
+            packages=wheel_repack.parse_packages(args.packages),
         )
     except (ValueError, RuntimeError, OSError) as err:
         print(f"::error title=github release::{err}", file=sys.stderr)

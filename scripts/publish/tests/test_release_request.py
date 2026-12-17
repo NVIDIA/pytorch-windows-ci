@@ -280,6 +280,39 @@ def test_a_no_go_outputs_only_the_decision() -> None:
     assert rr.outputs(request(), rr.Decision(False, "nope")) == {"go": "false", "reason": "nope"}
 
 
+# A request names what it ships.
+
+
+def test_a_request_ships_all_three_by_default() -> None:
+    out = rr.outputs(request(), rr.Decision(True, "go"))
+    assert (out["packages"], out["companions"]) == ("torch torchaudio torchvision", "")
+
+
+def test_a_torch_only_request_pins_the_extensions_it_names() -> None:
+    data = rr.parse(json.dumps(request(packages=["torch"])))
+    out = rr.outputs(data, rr.Decision(True, "go"))
+    assert out["packages"] == "torch"
+    assert out["companions"] == "torchaudio==2.16.0+cu135 torchvision==0.31.0+cu135"
+    assert rr.digest(data) != rr.digest(request())
+
+
+@pytest.mark.parametrize("packages", [["torchvision"], ["torch", "torch"], ["torch", "numpy"], "torch", [1]])
+def test_packages_must_be_distinct_known_names_including_torch(packages) -> None:
+    with pytest.raises(rr.RequestError, match="packages must be"):
+        rr.parse(json.dumps(request(packages=packages)))
+
+
+def test_only_shipped_packages_can_conflict_with_the_index() -> None:
+    torch_only = request(packages=["torch"])
+    assert rr.index_conflicts(torch_only, list_index=INDEXED.__getitem__) == []
+
+
+def test_a_companion_must_already_be_on_the_index() -> None:
+    torch_only = request(packages=["torch"])
+    assert rr.missing_companions(torch_only, list_index=INDEXED.__getitem__) == ["torchvision==0.31.0+cu135"]
+    assert rr.missing_companions(request(), list_index=lambda package: []) == []
+
+
 # A filename the index already has cannot be released.
 
 INDEXED = {
@@ -353,6 +386,20 @@ def test_main_refuses_a_release_the_index_already_has_and_a_rehearsal_warns(tmp_
     assert rr.main(args) == 0
     assert "::warning title=release request::https://pypi.nvidia.com/nvtorch_oot already has" in capsys.readouterr().out
     assert "go=true" in output.read_text(encoding="utf-8")
+
+
+def test_main_refuses_a_torch_only_request_whose_companion_the_index_lacks(tmp_path: Path, monkeypatch, capsys) -> None:
+    monkeypatch.setattr(rr.RequestApi, "markers", lambda self, name: [])
+    monkeypatch.setattr(rr, "git_ls_remote", sources()["ls_remote"])
+    monkeypatch.setattr(rr, "raw_version", sources()["read_version"])
+    monkeypatch.setattr(rr, "index_files", INDEXED.__getitem__)
+    path, output = tmp_path / "woa-release.json", tmp_path / "out"
+    path.write_text(json.dumps(request(publish="rehearsal", packages=["torch"])), encoding="utf-8")
+    args = ["--request", str(path), "--repository", INTERNAL, "--release-repository", PUBLIC, "--run-id", "500",
+            "--today", TODAY.isoformat(), "--github-output", str(output)]
+    assert rr.main(args) == 1
+    assert "has no wheel for torchvision==0.31.0+cu135" in capsys.readouterr().err
+    assert not output.exists()
 
 
 def test_main_writes_outputs_and_fails_closed(tmp_path: Path, monkeypatch) -> None:

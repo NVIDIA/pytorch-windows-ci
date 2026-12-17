@@ -95,6 +95,41 @@ def test_select_wheels_requires_every_package(tmp_path: Path) -> None:
         wr.select_wheels(tmp_path)
 
 
+def test_select_wheels_signs_only_the_packages_shipped(tmp_path: Path) -> None:
+    make_set(tmp_path)
+    assert [p.name.split("-")[0] for p in wr.select_wheels(tmp_path, ("torch",))] == ["torch"]
+
+
+def test_select_wheels_still_needs_each_shipped_package(tmp_path: Path) -> None:
+    make_wheel(tmp_path, "torchvision")
+    with pytest.raises(ValueError, match="torch"):
+        wr.select_wheels(tmp_path, ("torch",))
+
+
+def test_unpack_plans_only_the_packages_shipped(tmp_path: Path) -> None:
+    make_set(tmp_path / "in")
+    plan = wr.unpack(tmp_path / "in", tmp_path / "work", ("torch",))
+    assert [w["filename"].split("-")[0] for w in plan["wheels"]] == ["torch"]
+
+
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("torch torchaudio torchvision", ("torch", "torchaudio", "torchvision")),
+        ("torchvision, torch", ("torch", "torchvision")),
+        ("torch", ("torch",)),
+    ],
+)
+def test_parse_packages_keeps_the_canonical_order(text: str, expected: tuple) -> None:
+    assert wr.parse_packages(text) == expected
+
+
+@pytest.mark.parametrize("text, message", [("torchvision", "torch"), ("torch numpy", "unknown"), ("", "torch")])
+def test_parse_packages_refuses_a_set_without_torch_or_with_strangers(text: str, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        wr.parse_packages(text)
+
+
 @pytest.mark.parametrize(
     "setup, message",
     [

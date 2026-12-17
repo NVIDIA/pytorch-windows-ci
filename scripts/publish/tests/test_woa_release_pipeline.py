@@ -145,6 +145,13 @@ def test_publication_asks_for_every_cell_of_the_matrix(release: dict) -> None:
     assert release["jobs"]["publication"]["with"]["python-versions"].split(",") == matrix
 
 
+def test_publication_ships_what_the_request_names(release: dict) -> None:
+    """See Note [A request names what it ships] in release_request.py."""
+    with_ = release["jobs"]["publication"]["with"]
+    assert with_["packages"] == "${{ needs.prep.outputs.packages }}"
+    assert with_["companions"] == "${{ needs.prep.outputs.companions }}"
+
+
 def test_nothing_builds_unless_the_request_says_go(release: dict) -> None:
     assert release["jobs"]["build"]["if"] == "needs.prep.outputs.go == 'true'"
     assert "needs.prep.outputs.go == 'true'" in release["jobs"]["publication"]["if"]

@@ -48,6 +48,16 @@ on:
         description: "JSON list of the cells the GitHub Release carries. Any other cell is skipped."
         type: string
         required: true
+      packages:
+        description: "What each cell ships; see Note [A release may ship torch alone] in scripts/publish/wheel_repack.py."
+        type: string
+        required: false
+        default: "torch torchaudio torchvision"
+      companions:
+        description: "Exact pins of the extensions not shipped, installed from the index beside the released torch."
+        type: string
+        required: false
+        default: ""
 
 permissions:
   contents: read
@@ -114,10 +124,14 @@ jobs:
           CELL: ${{ inputs.python-label }}
           CELL_FILES: ${{ inputs.cell-files }}
           PUBLISHED_WHEELS: ${{ inputs.published-wheels }}
+          PACKAGES: ${{ inputs.packages }}
+          COMPANIONS: ${{ inputs.companions }}
         run: |
           $published = @{}
           ($env:PUBLISHED_WHEELS | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $published[$_.Name] = $_.Value }
-          $names = @(($env:CELL_FILES | ConvertFrom-Json).PSObject.Properties.Name | Where-Object { $_ -like '*.whl' } | Sort-Object)
+          $shipped = @($env:PACKAGES -split '[\s,]+' | Where-Object { $_ })
+          $names = @(($env:CELL_FILES | ConvertFrom-Json).PSObject.Properties.Name |
+            Where-Object { $_ -like '*.whl' -and ($_ -split '-')[0] -in $shipped } | Sort-Object)
           if ($names.Count -eq 0) { throw "the $env:CELL build handed on no wheels" }
           $hashes = [ordered]@{}
           foreach ($name in $names) {
@@ -126,7 +140,8 @@ jobs:
           }
           $python = Join-Path (Split-Path -Parent $env:VENV_ACTIVATE) 'python.exe'
           ./oot/tools/woa-build/shared/publish/Test-PyPiWheelRelease.ps1 `
-            -WheelFileName $names -PythonExecutable $python -IndexUrl $env:INDEX_URL `
+            -WheelFileName $names -Companions @($env:COMPANIONS -split '\s+' | Where-Object { $_ }) `
+            -PythonExecutable $python -IndexUrl $env:INDEX_URL `
             -ExpectedHashesJson ($hashes | ConvertTo-Json -Compress) `
             -ReportPath "verify/pypi-verification-$env:CELL.json" | Out-Null
 

@@ -607,6 +607,16 @@ def test_package_metadata_is_checked_before_validation(sign: dict) -> None:
     assert "twine check" in step_named(sign, "validate", "Check package metadata")["run"]
 
 
+def test_a_failed_attestation_is_retried_once_and_a_second_failure_fails_the_job(sign: dict) -> None:
+    attest, retry = uses(sign, "sign", "actions/attest@")
+    assert attest["continue-on-error"] is True and "if" not in attest
+    assert retry["if"] == f"steps.{attest['id']}.outcome == 'failure'" and "continue-on-error" not in retry
+    names = [s.get("name") for s in steps(sign, "sign")]
+    wait = step_named(sign, "sign", "Wait before retrying the attestation")
+    assert wait["if"] == retry["if"]
+    assert names.index(attest["name"]) + 1 == names.index(wait["name"]) == names.index(retry["name"]) - 1
+
+
 def test_signing_refuses_to_start_without_a_pinned_signer_subject(sign: dict) -> None:
     """Without it, both signature checks accept any valid signer, so a wrong
     certificate profile would go unnoticed."""
@@ -620,7 +630,8 @@ def test_signing_attests_every_file_the_release_job_checks(sign: dict) -> None:
     sys.path.insert(0, str(PUBLISH_SCRIPTS))
     import attestations
 
-    (attest,) = uses(sign, "sign", "actions/attest@")
+    attest, retry = uses(sign, "sign", "actions/attest@")
+    assert retry["with"] == attest["with"] and retry["uses"] == attest["uses"]
     assert attestations.SIGNER_WORKFLOW == f".github/workflows/{SIGN}"
     upload = step_named(sign, "sign", "Upload signed wheels + evidence")["with"]["path"]
     attested = [p.strip().replace("${{ inputs.python-label }}", "py313")

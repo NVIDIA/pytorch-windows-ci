@@ -178,13 +178,29 @@ jobs:
 
       # The release job accepts only files carrying this job's attestation: other jobs
       # in the run, including the self-hosted ones, can replace the artifact uploaded below.
+      #
+      # Sigstore's transparency log sometimes answers 500 ("error creating tlog entry"),
+      # and seven cells attest within minutes of each other, so one try is retried once
+      # after a pause. A second attestation of the same files is harmless: attestations.py
+      # accepts any one that matches.
       - name: Attest the signed wheels and their evidence
+        id: attest
+        continue-on-error: true
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
-        with:
+        with: &attest
           subject-path: |
             signed/*.whl
             signed/release-manifest-${{ inputs.python-label }}.json
             signed/signature-report-${{ inputs.python-label }}.json
+
+      - name: Wait before retrying the attestation
+        if: steps.attest.outcome == 'failure'
+        run: Start-Sleep -Seconds 120
+
+      - name: Attest the signed wheels and their evidence (retry)
+        if: steps.attest.outcome == 'failure'
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with: *attest
 
       # validate trusts these job outputs, not the artifact's name, which any job can reuse.
       - name: Record the signed files' SHA-256

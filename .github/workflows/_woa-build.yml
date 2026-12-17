@@ -72,10 +72,28 @@ on:
         description: "pytorch/pytorch commit to build. MUST be a full 40-hex commit SHA (enforced below). The orchestrator prep resolves branches/tags to a SHA; direct callers must pass a SHA (required, no default, so a symbolic ref cannot slip past the guard)."
         type: string
         required: true
+      # Exactly one of `nightly-date` and the three `*release-version`s: a nightly
+      # wheel is `<version.txt>.dev<date>+cu<cuda>`, a release wheel `<version>+cu<cuda>`.
       nightly-date:
-        description: "Nightly wheel version date in yyyyMMdd format."
+        description: "Nightly wheel version date in yyyyMMdd format. Empty for a release build."
         type: string
-        required: true
+        required: false
+        default: ""
+      release-version:
+        description: "Release build: torch's version (e.g. 2.16.0). Must equal the checked-out pytorch's version.txt."
+        type: string
+        required: false
+        default: ""
+      torchaudio-release-version:
+        description: "Release build: torchaudio's version. Must equal the checked-out torchaudio's version.txt."
+        type: string
+        required: false
+        default: ""
+      torchvision-release-version:
+        description: "Release build: torchvision's version. Must equal the checked-out torchvision's version.txt."
+        type: string
+        required: false
+        default: ""
       torchaudio-ref:
         description: "torchaudio (pytorch/audio) commit to build. Resolved to a SHA by the orchestrator prep; empty = clone the remote default branch (direct-caller fallback)."
         type: string
@@ -151,6 +169,11 @@ jobs:
       PYTHON_LABEL: ${{ inputs.python-label }}
       CUDA_VERSION: ${{ inputs.cuda-version }}
       NIGHTLY_DATE: ${{ inputs.nightly-date }}
+      # Read by the version step below and, for the extensions, by the vendored
+      # ExtensionBuildPipeline via Resolve-CiEnv.
+      TORCH_RELEASE_VERSION: ${{ inputs.release-version }}
+      TORCHAUDIO_RELEASE_VERSION: ${{ inputs.torchaudio-release-version }}
+      TORCHVISION_RELEASE_VERSION: ${{ inputs.torchvision-release-version }}
       BUILD_TEST: "1"
       DISTUTILS_USE_SDK: "1"
       # Pinned extension source commits (resolved by the orchestrator prep); empty
@@ -294,24 +317,44 @@ jobs:
           echo "$sha" > built_pytorch_sha.txt
           echo "Built from pytorch/pytorch @ $sha"
 
-      - &nightly-version
-        name: Set nightly torch wheel version
+      - &wheel-version
+        name: Set torch wheel version
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          if ($env:NIGHTLY_DATE -notmatch '^\d{8}$') {
+          $releaseVersions = @($env:TORCH_RELEASE_VERSION, $env:TORCHAUDIO_RELEASE_VERSION, $env:TORCHVISION_RELEASE_VERSION)
+          $given = @($releaseVersions | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count
+          $isRelease = $given -gt 0
+          $isNightly = -not [string]::IsNullOrWhiteSpace($env:NIGHTLY_DATE)
+          if ($isRelease -eq $isNightly) {
+            throw "pass either nightly-date or the release versions, not both or neither"
+          }
+          if ($isRelease -and ($given -ne 3 -or @($releaseVersions | Where-Object { $_ -notmatch '^\d+\.\d+\.\d+$' }).Count -gt 0)) {
+            throw "a release build needs release-version, torchaudio-release-version and torchvision-release-version, each X.Y.Z; got '$($releaseVersions -join "', '")'"
+          }
+          if ($isNightly -and $env:NIGHTLY_DATE -notmatch '^\d{8}$') {
             throw "nightly-date must use yyyyMMdd format; got '$env:NIGHTLY_DATE'"
           }
           $versionFile = "$env:PT_ROOT\version.txt"
           if (-not (Test-Path -LiteralPath $versionFile)) {
-            throw "version.txt not found at '$versionFile'; cannot derive the nightly wheel version"
+            throw "version.txt not found at '$versionFile'; cannot derive the torch wheel version"
           }
-          $base = (Get-Content $versionFile -Raw).Trim() -replace 'a0$', ''
-          if ([string]::IsNullOrWhiteSpace($base)) {
-            throw "version.txt at '$versionFile' is empty; cannot derive the nightly wheel version"
-          }
+          $base = (Get-Content $versionFile -Raw).Trim()
           $cuda = $env:CUDA_VERSION -replace '\.', ''
-          $version = "${base}.dev$env:NIGHTLY_DATE+cu$cuda"
+          if ($isRelease) {
+            # pytorch's release branches and tags keep the `a0` (v2.15.0 says 2.15.0a0);
+            # main is a minor version ahead, so the number still rules out a main commit.
+            if (($base -replace 'a0$', '') -ne $env:TORCH_RELEASE_VERSION) {
+              throw "pytorch's version.txt says '$base', but this is a release build of $env:TORCH_RELEASE_VERSION"
+            }
+            $version = "$env:TORCH_RELEASE_VERSION+cu$cuda"
+          } else {
+            $base = $base -replace 'a0$', ''
+            if ([string]::IsNullOrWhiteSpace($base)) {
+              throw "version.txt at '$versionFile' is empty; cannot derive the nightly wheel version"
+            }
+            $version = "${base}.dev$env:NIGHTLY_DATE+cu$cuda"
+          }
           "PYTORCH_BUILD_VERSION=$version" >> $env:GITHUB_ENV
           "PYTORCH_BUILD_NUMBER=1" >> $env:GITHUB_ENV
           Write-Host "Building torch $version"
@@ -374,10 +417,21 @@ jobs:
             echo "::error::No wheels produced under ${dist}." >&2
             exit 1
           fi
-          expected=".dev${NIGHTLY_DATE}+cu${CUDA_VERSION//./}"
+          cuda="cu${CUDA_VERSION//./}"
           for wheel in "${wheels[@]}"; do
-            if [[ "$(basename "$wheel")" != *"${expected}-"* ]]; then
-              echo "::error::Wheel does not use nightly naming '${expected}': $(basename "$wheel")" >&2
+            name="$(basename "$wheel")"
+            if [ -n "${TORCH_RELEASE_VERSION}" ]; then
+              case "${name%%-*}" in
+                torch)       expected="-${TORCH_RELEASE_VERSION}+${cuda}-" ;;
+                torchaudio)  expected="-${TORCHAUDIO_RELEASE_VERSION}+${cuda}-" ;;
+                torchvision) expected="-${TORCHVISION_RELEASE_VERSION}+${cuda}-" ;;
+                *) echo "::error::Unexpected wheel in a release build: ${name}" >&2; exit 1 ;;
+              esac
+            else
+              expected=".dev${NIGHTLY_DATE}+${cuda}-"
+            fi
+            if [[ "${name}" != *"${expected}"* ]]; then
+              echo "::error::Wheel does not carry the version '${expected}': ${name}" >&2
               exit 1
             fi
           done
@@ -500,6 +554,9 @@ jobs:
       PYTHON_LABEL: ${{ inputs.python-label }}
       CUDA_VERSION: ${{ inputs.cuda-version }}
       NIGHTLY_DATE: ${{ inputs.nightly-date }}
+      TORCH_RELEASE_VERSION: ${{ inputs.release-version }}
+      TORCHAUDIO_RELEASE_VERSION: ${{ inputs.torchaudio-release-version }}
+      TORCHVISION_RELEASE_VERSION: ${{ inputs.torchvision-release-version }}
       BUILD_TEST: "1"
       DISTUTILS_USE_SDK: "1"
       PT_ROOT: 'C:\pt'
@@ -590,7 +647,7 @@ jobs:
 
       - *relocate-pytorch
       - *record-sha
-      - *nightly-version
+      - *wheel-version
 
       - name: Cross-compile torch wheel (vanilla + cuda_embed)
         shell: pwsh

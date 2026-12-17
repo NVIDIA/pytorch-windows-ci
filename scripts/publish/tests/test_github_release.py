@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import subprocess
 import sys
 from datetime import datetime, timezone
@@ -361,11 +362,15 @@ def test_create_passes_prerelease_and_draft_flags(tmp_path: Path) -> None:
 
 
 class FakeGitHub:
-    def __init__(self, existing: dict | None = None):
-        self.release, self.created = existing, None
+    def __init__(self, existing: dict | None = None, tags: tuple[str, ...] = ()):
+        self.release, self.created, self.existing_tags, self.asked = existing, None, list(tags), []
 
     def find_release(self, tag):
         return self.release
+
+    def tags(self, prefix):
+        self.asked.append(prefix)
+        return [t for t in self.existing_tags if t.startswith(prefix)]
 
     def create(self, *, tag, target, files, notes, draft, prerelease):
         self.created = dict(tag=tag, target=target, files=files, draft=draft, prerelease=prerelease, notes=notes)
@@ -373,11 +378,13 @@ class FakeGitHub:
         self.release = remote_release(local, tag=tag, draft=draft, prerelease=prerelease)
 
 
-def run_publish(tmp_path: Path, github, channel="nightly", justification="", build_run_id="900", cells=None):
+def run_publish(tmp_path: Path, github, channel="nightly", justification="", build_run_id="900", cells=None,
+                index: dict[str, str] | None = None):
     return gr.publish(asset_dir=tmp_path, channel=channel, repository=REPO, target_sha="c" * 40, run_id="42",
                       build_run_id=build_run_id, justification=justification,
                       env={"GITHUB_REPOSITORY": REPO, "GITHUB_RUN_ID": "42"},
-                      github=github, date=DATE, cells=cells, sleep=lambda _: None)
+                      github=github, date=DATE, index_digest=lambda package, name: (index or {}).get(name),
+                      cells=cells, sleep=lambda _: None)
 
 
 def test_publish_creates_then_verifies(tmp_path: Path) -> None:
@@ -421,6 +428,46 @@ def test_publish_refuses_to_repair_a_mismatched_existing_release(tmp_path: Path)
     with pytest.raises(ValueError, match="failed verification"):
         run_publish(tmp_path, github)
     assert github.created is None
+
+
+@pytest.fixture
+def release_build(monkeypatch) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "VERSION", "2.16.0+cu135")
+
+
+@pytest.mark.usefixtures("release_build")
+def test_a_release_is_refused_once_another_run_released_the_version(tmp_path: Path) -> None:
+    """See Note [One run owns a release version]."""
+    write_cell(tmp_path)
+    tag = run_publish(tmp_path, FakeGitHub(), channel="release", justification="GA")["tag"]
+    assert tag == "woa-v2.16.0-r42"
+    prefix = "woa-v2.16.0-r"
+    github = FakeGitHub(tags=(f"{prefix}41", f"{prefix}410"))
+    with pytest.raises(ValueError, match=f"already released by another run .*{prefix}41.*superseded"):
+        run_publish(tmp_path, github, channel="release", justification="GA")
+    assert github.created is None and github.asked == [prefix]
+
+
+@pytest.mark.usefixtures("release_build")
+def test_a_release_whose_filenames_the_index_has_with_other_bytes_is_not_made(tmp_path: Path) -> None:
+    write_cell(tmp_path)
+    vision = wheel_name("torchvision")
+    github = FakeGitHub()
+    with pytest.raises(ValueError, match=f"nvtorch_oot already lists {re.escape(vision)} with other bytes"):
+        run_publish(tmp_path, github, channel="release", justification="GA", index={vision: "0" * 64})
+    assert github.created is None
+    same = sha(b"torchvision py313 signed")
+    assert run_publish(tmp_path, FakeGitHub(), channel="release", justification="GA", index={vision: same})["tag"]
+
+
+@pytest.mark.usefixtures("release_build")
+def test_the_run_that_owns_the_release_tag_verifies_it(tmp_path: Path) -> None:
+    write_cell(tmp_path)
+    first = FakeGitHub()
+    tag = run_publish(tmp_path, first, channel="release", justification="GA")["tag"]
+    again = FakeGitHub(first.release, tags=(tag,))
+    assert run_publish(tmp_path, again, channel="release", justification="GA")["tag"] == tag
+    assert again.created is None
 
 
 def test_a_rehearsal_is_a_draft(tmp_path: Path) -> None:

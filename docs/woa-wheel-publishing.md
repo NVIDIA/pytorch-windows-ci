@@ -26,9 +26,10 @@ Each Python version is its own cell through sign and validate. `select` releases
 passed both, so one version failing does not hold back the others.
 
 A nightly signs and publishes its own wheels. Its `publication` job calls `_woa-sign-publish.yml`
-as soon as the build jobs finish, alongside the tests, which publication does not wait for. There
-is no separate publication workflow and no manual trigger: the scheduled nightly is the only way
-in.
+as soon as the build jobs finish, alongside the tests, which publication does not wait for.
+`windows-woa-release.yml` does the same for a stable PyTorch release, on the `release` channel, when
+its reviewed request file asks for one (see [Releases](#releases)). There is no separate
+publication workflow and no manual trigger: the two scheduled workflows are the only way in.
 
 Relayed PRs never run that workflow. `upstream-pull.yml` calls `_woa-pr-build-test.yml` instead:
 the nightly's build and test jobs, with no publication and no HUD reporting. GitHub makes a caller
@@ -82,14 +83,18 @@ published.
 
 Checked in this order; each one fails closed:
 
-1. **Trigger.** `_woa-sign-publish.yml` has one caller, the nightly's `publication` job, and a
-   PR cannot reach it. It runs only for a `schedule` event, and only when the repository variable
-   `WOA_NIGHTLY_PUBLISH` is `dry-run` or `release`. The pipeline the PR path calls requests no
-   publication scope, and `_woa-publish.yml` itself refuses any event other than `schedule` and
-   `workflow_dispatch` (which no workflow here offers).
+1. **Trigger.** `_woa-sign-publish.yml` has two callers, the nightly's `publication` job and the
+   release workflow's, and a PR can reach neither. Both run only for a `schedule` event. A nightly
+   publishes only when the repository variable `WOA_NIGHTLY_PUBLISH` is `dry-run` or `release`; the
+   release workflow takes no inputs and publishes only what `.github/woa-release.json` on `main`
+   asks for. The pipeline the PR path calls requests no publication scope, and `_woa-publish.yml`
+   itself refuses any event other than `schedule` and `workflow_dispatch` (which no workflow here
+   offers).
 2. **Build run.** `build_run.py` refuses any build that was not this repository's own
-   `windows-woa-build-test` run started by `schedule` or `workflow_dispatch` — so a relayed-PR
-   build (`repository_dispatch`) or a fork's build is never signable. Each cell is judged on its own
+   `windows-woa-build-test` or `windows-woa-release` run started by `schedule` or
+   `workflow_dispatch` — so a relayed-PR build (`repository_dispatch`) or a fork's build is never
+   signable. Each build workflow publishes only to its own channel or a rehearsal, so a `.dev`
+   nightly can never reach `nvtorch_oot`, nor a release build `nvtorch_oot_nightly`. Each cell is judged on its own
    build job, not the run's conclusion, so a flaky test shard does not block publication.
    Only default-branch builds are signable, in every channel: the environments' branch policies
    check the publication run's ref, not the build's. Signing downloads each cell's wheels by
@@ -179,12 +184,14 @@ Checked in this order; each one fails closed:
 
    `allowed_refs` is matched against the ref the run started from, which for the nightly is
    always `main`.
-3. **Environments**: `woa-signing` and `woa-publish-nightly`, each limited to the `main` branch.
-   The reusable workflows also know a `rehearsal` and a `release` channel, but nothing in this
-   repository requests either, so their environments are not needed. **The environment
-   protection is the only thing that restricts who can publish.**
-4. **Kitmaker**: `KITMAKER_API_TOKEN` as an environment secret on `woa-publish-nightly`. It is the
-   only long-lived credential in the flow. The repository variable `KITMAKER_PIC` names the
+3. **Environments**: `woa-signing`, `woa-publish-nightly` and `woa-publish-release`, each limited
+   to the `main` branch, with required reviewers on `woa-publish-release`. A release request with
+   `publish: rehearsal` also needs `woa-publish-rehearsal`. **The environment protection is the
+   only thing that restricts who can publish.**
+4. **Kitmaker**: `KITMAKER_API_TOKEN` as an environment secret on `woa-publish-nightly` and on
+   `woa-publish-release`, the only long-lived credential in the flow. Nothing probes the release
+   environment's copy on its own: a release run's Kitmaker dry run, which submits `upload=false`,
+   is its first use. The repository variable `KITMAKER_PIC` names the
    point of contact recorded on every Kitmaker release; the gate refuses any Kitmaker run without
    it, before the GitHub Release is created.
 5. **Settings**: enable *immutable releases* on the repository. Nightly publications fail without
@@ -215,6 +222,88 @@ fetches and validates every wheel from the release, and nothing reaches `pypi.nv
 `release` once a dry run has passed end to end. A dry run is only dry for Kitmaker: its GitHub
 Release is the same public, immutable prerelease of signed wheels that `release` creates, so the
 known gaps below about what gets signed and shipped apply from the first dry run.
+
+## Releases
+
+`windows-woa-release.yml` builds, tests and publishes a stable PyTorch release's torch, torchaudio
+and torchvision wheels, for every Python cell the nightly builds, to `nvtorch_oot`. This
+repository allows no manual runs, so there is no button and no input: the workflow runs every day at
+13:30 UTC, reads `.github/woa-release.json`, and does nothing unless that file asks for a release
+that has not run yet. Releasing is merging a reviewed PR to the file; publishing then waits for the
+`woa-publish-release` environment's required reviewers.
+
+```json
+{
+  "schema_version": 1,
+  "publish": "release",
+  "attempt": 1,
+  "expires": "2027-02-28",
+  "justification": "PyTorch 2.16.0 GA for CUDA 13.5",
+  "pytorch":     { "version": "2.16.0", "ref": "v2.16.0", "sha": "<40-hex commit>" },
+  "torchaudio":  { "version": "2.16.0", "ref": "v2.16.0", "sha": "<40-hex commit>" },
+  "torchvision": { "version": "0.31.0", "ref": "v0.31.0", "sha": "<40-hex commit>" }
+}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `publish` | `off` (needs no other field), `rehearsal` (draft GitHub Release, nothing published; runs in any repository), or `release` (`NVIDIA/pytorch-windows-ci` only) |
+| `version`, `ref`, `sha` | per source: the wheel version, the tag (or branch) it comes from, and the commit the reviewer approved. `prep` refuses the run unless the ref still names that commit and its `version.txt` holds that version (for pytorch, whose release tags keep it, `<version>a0` too); the build checks `version.txt` again |
+| `attempt` | any change to the request makes it new; bump this to build an unchanged request again |
+| `expires` | the last day the request may run, at most 60 days ahead |
+| `justification` | one line, recorded in the release notes |
+
+What `prep` (`scripts/publish/release_request.py`) decides:
+
+| Request | Run |
+| --- | --- |
+| `publish: off`, or past `expires` | nothing |
+| already ran in an earlier run (it leaves a marker artifact, kept 90 days) | nothing; re-run that run's failed jobs, or bump `attempt` |
+| `release`, and this repository already has a `woa-v<version>-r*` tag | nothing; a published version can never be replaced. If Kitmaker did not finish, see *When a release stops part-way* below |
+| `release` outside `NVIDIA/pytorch-windows-ci` | fails |
+| a ref that no longer names its `sha`, or a `version.txt` that disagrees | fails |
+| otherwise | builds and tests the nightly's matrix from those commits, with versions `<version>+cu135`, then publishes |
+
+A release cycle:
+
+1. When the release branches are cut, open a PR with `publish: rehearsal` and a release candidate's
+   tags (e.g. `v2.16.0-rc1`). The next day's run builds and tests every cell and signs a draft
+   release. Delete the draft afterwards.
+2. For the final release, open a PR with the final tags, their commits and `publish: release`.
+   The next run builds and tests, signs, then waits for approval before the GitHub Release and
+   again before each Kitmaker step. Check the test summary before approving.
+3. Optionally set `publish` back to `off`. The already-released check and `expires` make it inert
+   anyway.
+
+A release run uses the same job and artifact names as the nightly (`test_woa_release_pipeline.py`
+holds the two matrices identical), so everything from `resolve` on is the same chain.
+
+### When a release stops part-way
+
+A release publishes every cell or none (Note [A release publishes every cell or none] in
+`build_run.py`): if any cell fails to build, sign or validate, publication stops before the GitHub
+Release exists. The GitHub Release, once made, is immutable, and its `woa-v<version>-r<run>` tag is
+what stops later runs building the version again. So recovery always happens in **the run that
+made it**:
+
+1. **Before the GitHub Release exists** (a build, sign, validate or `select` failure, or an
+   approval that was rejected or timed out): *Re-run failed jobs* on the run, or bump `attempt`
+   for a fresh build.
+2. **GitHub Release made, Kitmaker dry run or production failed, the index has none of the files**:
+   *Re-run failed jobs* on the same run. The release job finds its own release and carries on, and
+   Kitmaker replays the same assets. A failed Kitmaker job can be re-run for GitHub's 30 days: it
+   reads the release job's outputs, not artifacts. If the `github release` job itself failed after
+   the release was made, its re-run downloads the signed wheels and validation reports again,
+   which are kept for **14 days**, so that is the limit for this case.
+3. **The index has some of the files but not all**: `kitmaker.py` refuses to continue ("partial
+   publication ... resolve manually"). Ask the Kitmaker operators to complete the upload from the
+   GitHub Release's assets, then re-run the failed jobs so `check the index` and `verify` run.
+   Never build again: a new build has different SHA-256s for the same filenames.
+
+Past those windows there is no automated way back: the tag cannot be undone, and the
+request accepts only `X.Y.Z` versions. Finish the index by hand with the Kitmaker operators from the
+GitHub Release's assets.
+
 
 ## Evidence
 
@@ -255,9 +344,15 @@ Retained as release assets (the durable copy) and as workflow artifacts:
   `#sha256=` fragments. index-check and `verify` close that gap for this pipeline. For users,
   `gh attestation verify` and `gh release verify-asset` check a downloaded wheel by hand. Having
   the index serve attestations needs its owners.
-- **Dateless release versions.** `_woa-build.yml` always produces `.dev<date>` wheels, and
-  `github_release.py` refuses a `release` publication of one. The build needs a release mode
-  before anything can publish to the `release` channel; `nightly` is unaffected.
+- **Cutover from the existing release publisher.** Another pipeline also publishes torch,
+  torchaudio and torchvision to `nvtorch_oot`. For any release this flow ships, it must leave out
+  the cu135 WoA wheels, or the Kitmaker dry run here refuses the filenames it already holds.
+- **A release run shares the arm64 pool with the nightly.** It is a full build and test of every
+  cell, so that night's nightly queues behind it, or it behind the nightly.
+- **Each environment job asks for approval.** Every `_woa-publish.yml` job that uses
+  `woa-publish-release` (the GitHub Release and each Kitmaker step) waits for its own approval.
+  If one approval per release is enough, move the reviewers to a separate environment used only
+  by `kitmaker-release`.
 - **Re-signing NVIDIA-signed DLLs.** The CUDA/cuDNN redistributables arrive already signed, and
   the signing step re-signs every native file (the repack requires every file to change). This
   replaces those signatures, which still needs confirming as intended.

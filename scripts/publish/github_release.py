@@ -66,6 +66,22 @@ Note [A wheel several cells build is published once]
     Note [Compatibility is pip's, not a list of tag shapes] in wheel_tags.py),
     so only such a wheel can arrive from several cells. One copy becomes the
     release asset: the one from the lowest Python version, as upstream does.
+
+Note [One run owns a release version]
+    release_request.py lets a version build only while no `woa-v<version>-r*`
+    tag exists, but it decides that in `prep`, hours before this step. An older
+    run that stopped before its release, re-run after a newer attempt released
+    the version, would still carry that old decision. So before creating a
+    `release`, the tags are looked up again here, and a version another run
+    already released is refused. The run that owns the tag finds its own
+    release and verifies it, as any re-run does.
+
+    For the same reason the index is read again: a wheel `nvtorch_oot`
+    already lists under one of this release's filenames with other bytes (a
+    torchaudio or torchvision version another torch release published since
+    `prep`) would only be refused by Kitmaker after the release exists. See
+    Note [A filename the index already has cannot be released] in
+    release_request.py.
 """
 
 from __future__ import annotations
@@ -84,6 +100,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Callable
 
+import kitmaker
 import wheel_tags
 
 ASSET_SIZE_LIMIT = 2 * 1024**3
@@ -419,6 +436,10 @@ class GitHub:
                 break
         return None
 
+    def tags(self, prefix: str) -> list[str]:
+        refs = self._api(f"repos/{self.repository}/git/matching-refs/tags/{prefix}") or []
+        return [r["ref"].removeprefix("refs/tags/") for r in refs]
+
     def create(self, *, tag: str, target: str, files: list[Path], notes: str, draft: bool, prerelease: bool) -> None:
         with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False, encoding="utf-8") as handle:
             handle.write(notes)
@@ -451,6 +472,7 @@ def publish(
     env: dict[str, str],
     github: GitHub,
     date: datetime,
+    index_digest: Callable[[str, str], str | None],
     cells: list[str] | None = None,
     poll_attempts: int = 12,
     poll_seconds: float = 5.0,
@@ -474,6 +496,17 @@ def publish(
     expected = dict(tag=tag, draft=draft, prerelease=prerelease, require_immutable=True)
 
     release = github.find_release(tag)
+    if release is None and channel == "release":
+        # See Note [One run owns a release version].
+        others = sorted(set(github.tags(tag.rsplit("-r", 1)[0] + "-r")) - {tag})
+        if others:
+            raise ValueError(f"{evidence['torch_version']} was already released by another run ({', '.join(others)}); "
+                             f"run {run_id} is superseded and must not make {tag}")
+        taken = sorted(a.name for a in assets if (m := _WHEEL.match(a.name))
+                       and (digest := index_digest(m.group(1), a.name)) is not None and digest != a.sha256)
+        if taken:
+            raise ValueError(f"nvtorch_oot already lists {', '.join(taken)} with other bytes; a release of them "
+                             "could never reach the index, so it is not made")
     if release is None:
         notes = render_notes(channel=channel, tag=tag, evidence=evidence, assets=assets, env=env,
                              justification=justification, build_run_id=build_run_id)
@@ -522,6 +555,14 @@ def publish(
     }
 
 
+def release_index_digest(package: str, filename: str) -> str | None:
+    """The SHA-256 `nvtorch_oot` lists for `filename`, if any."""
+    try:
+        return kitmaker.published_digest(kitmaker.INDEXES["release"], package, filename)
+    except (kitmaker.KitmakerError, OSError) as err:
+        raise RuntimeError(f"could not read the nvtorch_oot index for {filename}: {err}") from None
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--asset-dir", type=Path, required=True)
@@ -547,6 +588,7 @@ def main(argv: list[str] | None = None) -> int:
             env=env,
             github=GitHub(args.repository),
             date=datetime.now(timezone.utc),
+            index_digest=release_index_digest,
             cells=args.cells.split(),
         )
     except (ValueError, RuntimeError, OSError) as err:

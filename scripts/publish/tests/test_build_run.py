@@ -132,11 +132,35 @@ def test_a_dispatched_build_is_signable() -> None:
     assert resolve(run(event="workflow_dispatch"))["event"] == "workflow_dispatch"
 
 
-@pytest.mark.parametrize("channel", ["rehearsal", "nightly", "release"])
-def test_only_default_branch_builds_are_signable(channel: str) -> None:
+@pytest.mark.parametrize("workflow, channel", [
+    (br.BUILD_WORKFLOW, "rehearsal"), (br.BUILD_WORKFLOW, "nightly"),
+    (br.RELEASE_WORKFLOW, "rehearsal"), (br.RELEASE_WORKFLOW, "release"),
+])
+def test_only_default_branch_builds_are_signable(workflow: str, channel: str) -> None:
     with pytest.raises(br.BuildRunError, match="only main builds are signable"):
-        resolve(run(head_branch="feature/x"), channel=channel)
-    assert resolve(run(), channel=channel)["head_branch"] == "main"
+        resolve(run(path=workflow, head_branch="feature/x"), channel=channel)
+    assert resolve(run(path=workflow), channel=channel)["head_branch"] == "main"
+
+
+@pytest.mark.parametrize("workflow, channel", [(br.BUILD_WORKFLOW, "release"), (br.RELEASE_WORKFLOW, "nightly")])
+def test_a_build_publishes_only_to_its_own_channel(workflow: str, channel: str) -> None:
+    """See Note [Each build workflow publishes only to its own channel]."""
+    with pytest.raises(br.BuildRunError, match=f"cannot be published to the '{channel}' channel"):
+        resolve(run(path=workflow), channel=channel)
+
+
+@pytest.mark.parametrize("workflow", [br.BUILD_WORKFLOW, br.RELEASE_WORKFLOW])
+def test_only_the_public_repository_releases(workflow: str) -> None:
+    internal = "example/pytorch-windows-ci-copy"
+    with pytest.raises(br.BuildRunError, match=f"only {br.RELEASE_REPOSITORY} publishes to the 'release' channel"):
+        resolve(run(path=workflow, head_repository={"full_name": internal}), repository=internal, channel="release")
+    assert resolve(run(path=br.RELEASE_WORKFLOW, head_repository={"full_name": internal}),
+                   repository=internal, channel="rehearsal")["cells"] == [cell("py313")]
+
+
+def test_every_build_workflow_can_rehearse() -> None:
+    assert all("rehearsal" in channels for channels in br.CHANNELS_BY_WORKFLOW.values())
+    assert set(br.CHANNELS_BY_WORKFLOW) == {br.BUILD_WORKFLOW, br.RELEASE_WORKFLOW}
 
 
 def test_cells_without_a_build_or_an_artifact_are_left_out() -> None:
@@ -161,6 +185,31 @@ def test_a_cross_built_cell_is_eligible() -> None:
 def test_a_failed_cross_build_is_not() -> None:
     with pytest.raises(br.BuildRunError, match="3.13: its build job did not succeed"):
         resolve(job_data=cross_jobs("py313", "failure"), python_versions="3.13")
+
+
+def release(**kwargs):
+    return resolve(run(path=br.RELEASE_WORKFLOW), channel="release", **kwargs)
+
+
+def test_a_release_publishes_every_cell_that_built() -> None:
+    """See Note [A release publishes every cell or none]."""
+    result = release(job_data=jobs("py313", "py312") + cross_jobs("py314", "success"),
+                     artifact_data=artifacts("py313", "py312", "py314"))
+    assert [c["label"] for c in result["cells"]] == ["py312", "py313", "py314"]
+
+
+@pytest.mark.parametrize("job_data, artifact_data, python_versions, left_out", [
+    (jobs("py313", failed=("py312",)), artifacts("py313", "py312"), "", "3.12"),
+    (jobs("py313") + cross_jobs("py314", "failure"), artifacts("py313", "py314"), "", "3.14"),
+    (jobs("py313", "py312"), artifacts("py313", expired=("py312",)), "", "3.12"),
+    (jobs("py313", "py312"), artifacts("py313", "py312"), "3.13", "3.12"),
+])
+def test_a_release_without_every_cell_is_refused(job_data, artifact_data, python_versions: str, left_out: str) -> None:
+    with pytest.raises(br.BuildRunError, match=f"every cell or none.*but {left_out} would be left out"):
+        release(job_data=job_data, artifact_data=artifact_data, python_versions=python_versions)
+    # The same run may still rehearse with what it has.
+    assert resolve(run(path=br.RELEASE_WORKFLOW), job_data, artifact_data, channel="rehearsal",
+                   python_versions=python_versions)["cells"] == [cell("py313")]
 
 
 def test_python_versions_selects_a_subset() -> None:

@@ -24,7 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import release_request as rr  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[3]
-PUBLIC, INTERNAL = "NVIDIA/pytorch-windows-ci", "example/pytorch-windows-ci-copy"
+PUBLIC, ELSEWHERE = "NVIDIA/pytorch-windows-ci", "example/pytorch-windows-ci-copy"
 TODAY = date(2027, 1, 20)
 SHAS = {"pytorch": "a" * 40, "torchaudio": "b" * 40, "torchvision": "c" * 40}
 VERSIONS = {"pytorch": "2.16.0", "torchaudio": "2.16.0", "torchvision": "0.31.0"}
@@ -140,11 +140,11 @@ def test_off_does_nothing_and_asks_nothing() -> None:
 
 def test_a_release_outside_the_public_repository_is_refused() -> None:
     with pytest.raises(rr.RequestError, match="runs only in NVIDIA/pytorch-windows-ci"):
-        decide(repository=INTERNAL)
+        decide(repository=ELSEWHERE)
 
 
 def test_a_rehearsal_runs_anywhere_and_ignores_published_tags() -> None:
-    decision = decide(request(publish="rehearsal"), repository=INTERNAL, tags=["woa-v2.16.0-r1"])
+    decision = decide(request(publish="rehearsal"), repository=ELSEWHERE, tags=["woa-v2.16.0-r1"])
     assert decision.go
     assert "tags" not in decide.asked
 
@@ -395,7 +395,7 @@ def test_main_refuses_a_torch_only_request_whose_companion_the_index_lacks(tmp_p
     monkeypatch.setattr(rr, "index_files", INDEXED.__getitem__)
     path, output = tmp_path / "woa-release.json", tmp_path / "out"
     path.write_text(json.dumps(request(publish="rehearsal", packages=["torch"])), encoding="utf-8")
-    args = ["--request", str(path), "--repository", INTERNAL, "--release-repository", PUBLIC, "--run-id", "500",
+    args = ["--request", str(path), "--repository", ELSEWHERE, "--release-repository", PUBLIC, "--run-id", "500",
             "--today", TODAY.isoformat(), "--github-output", str(output)]
     assert rr.main(args) == 1
     assert "has no wheel for torchvision==0.31.0+cu135" in capsys.readouterr().err
@@ -411,7 +411,7 @@ def test_main_writes_outputs_and_fails_closed(tmp_path: Path, monkeypatch) -> No
     monkeypatch.setattr(rr, "raw_version", sources()["read_version"])
     monkeypatch.setattr(rr, "index_files", lambda package: [])
     output, summary = tmp_path / "out", tmp_path / "summary"
-    args = ["--request", str(path), "--repository", INTERNAL, "--release-repository", PUBLIC, "--run-id", "500",
+    args = ["--request", str(path), "--repository", ELSEWHERE, "--release-repository", PUBLIC, "--run-id", "500",
             "--today", TODAY.isoformat(), "--github-output", str(output), "--summary", str(summary)]
     assert rr.main(args) == 0
     written = dict(line.split("=", 1) for line in output.read_text(encoding="utf-8").splitlines())

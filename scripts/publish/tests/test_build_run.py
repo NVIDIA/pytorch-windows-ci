@@ -151,11 +151,11 @@ def test_a_build_publishes_only_to_its_own_channel(workflow: str, channel: str) 
 
 @pytest.mark.parametrize("workflow", [br.BUILD_WORKFLOW, br.RELEASE_WORKFLOW])
 def test_only_the_public_repository_releases(workflow: str) -> None:
-    internal = "example/pytorch-windows-ci-copy"
+    elsewhere = "example/pytorch-windows-ci-copy"
     with pytest.raises(br.BuildRunError, match=f"only {br.RELEASE_REPOSITORY} publishes to the 'release' channel"):
-        resolve(run(path=workflow, head_repository={"full_name": internal}), repository=internal, channel="release")
-    assert resolve(run(path=br.RELEASE_WORKFLOW, head_repository={"full_name": internal}),
-                   repository=internal, channel="rehearsal")["cells"] == [cell("py313")]
+        resolve(run(path=workflow, head_repository={"full_name": elsewhere}), repository=elsewhere, channel="release")
+    assert resolve(run(path=br.RELEASE_WORKFLOW, head_repository={"full_name": elsewhere}),
+                   repository=elsewhere, channel="rehearsal")["cells"] == [cell("py313")]
 
 
 def test_every_build_workflow_can_rehearse() -> None:

@@ -28,8 +28,10 @@ passed both, so one version failing does not hold back the others.
 A nightly signs and publishes its own wheels. Its `publication` job calls `_woa-sign-publish.yml`
 as soon as the build jobs finish, alongside the tests, which publication does not wait for.
 `windows-woa-release.yml` does the same for a stable PyTorch release, on the `release` channel, when
-its reviewed request file asks for one (see [Releases](#releases)). There is no separate
-publication workflow and no manual trigger: the two scheduled workflows are the only way in.
+its reviewed request file asks for one (see [Releases](#releases)); there the tests start only once
+publication is done, so the signed-wheel validation gets the WoA runners first. There is no
+separate publication workflow and no manual trigger: the two scheduled workflows are the only way
+in.
 
 Relayed PRs never run that workflow. `upstream-pull.yml` calls `_woa-pr-build-test.yml` instead:
 the nightly's build and test jobs, with no publication and no HUD reporting. GitHub makes a caller
@@ -263,16 +265,18 @@ What `prep` (`scripts/publish/release_request.py`) decides:
 | `release`, and this repository already has a `woa-v<version>-r*` tag | nothing; a published version can never be replaced. If Kitmaker did not finish, see *When a release stops part-way* below |
 | `release` outside `NVIDIA/pytorch-windows-ci` | fails |
 | a ref that no longer names its `sha`, or a `version.txt` that disagrees | fails |
-| otherwise | builds and tests the nightly's matrix from those commits, with versions `<version>+cu135`, then publishes |
+| otherwise | builds the nightly's matrix from those commits, with versions `<version>+cu135`, publishes, then tests |
 
 A release cycle:
 
 1. When the release branches are cut, open a PR with `publish: rehearsal` and a release candidate's
-   tags (e.g. `v2.16.0-rc1`). The next day's run builds and tests every cell and signs a draft
-   release. Delete the draft afterwards.
+   tags (e.g. `v2.16.0-rc1`). The next day's run builds every cell, signs a draft release, then
+   runs the tests. Delete the draft afterwards.
 2. For the final release, open a PR with the final tags, their commits and `publish: release`.
-   The next run builds and tests, signs, then waits for approval before the GitHub Release and
-   again before each Kitmaker step. Check the test summary before approving.
+   The next run builds, signs and validates, then waits for approval before the GitHub Release and
+   again before each Kitmaker step. Approve on the build jobs and the signed-wheel validation (its
+   CUDA and extension smoke tests, in each cell's `validate` job); the full test suite starts only
+   once publication is done, so check its summary afterwards.
 3. Optionally set `publish` back to `off`. The already-released check and `expires` make it inert
    anyway.
 

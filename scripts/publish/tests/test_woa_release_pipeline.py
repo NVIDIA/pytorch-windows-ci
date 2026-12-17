@@ -103,8 +103,12 @@ def test_test_gets_the_nightlys_inputs(nightly: dict, release: dict) -> None:
     assert release["jobs"]["test"]["with"] == as_on_the_release_path(nightly["jobs"]["test"]["with"])
 
 
-def test_the_test_ordering_is_the_nightlys(nightly: dict, release: dict) -> None:
-    assert release["jobs"]["test"]["needs"] == nightly["jobs"]["test"]["needs"]
+def test_the_tests_wait_for_publication_but_not_on_its_result(nightly: dict, release: dict) -> None:
+    """The WoA runners go to the signed-wheel validation first; see the test job's comment."""
+    test = release["jobs"]["test"]
+    assert test["needs"] == [*nightly["jobs"]["test"]["needs"], "publication"]
+    assert test["if"] == nightly["jobs"]["test"]["if"] == "${{ !cancelled() && needs.build.result != 'skipped' }}"
+    assert "test" not in str(release["jobs"]["publication"]["needs"])
     assert release["jobs"]["test"]["if"] == nightly["jobs"]["test"]["if"]
 
 

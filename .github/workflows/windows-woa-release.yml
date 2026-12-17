@@ -145,7 +145,11 @@ jobs:
 
   test:
     name: woa-${{ matrix.config.label }}-cu135-arm64-test
-    needs: [prep, build]
+    # After publication, unlike the nightly: the tests and the signed-wheel
+    # validation share the WoA runners, and roughly ten runner-hours of tests
+    # queued first would hold the release back by hours. Publication never waited
+    # for the tests, so they still run whatever publication did.
+    needs: [prep, build, publication]
     # As in the nightly: cells that built are tested even when another cell's
     # build failed, and nothing is tested when the build stage was skipped.
     if: ${{ !cancelled() && needs.build.result != 'skipped' }}
@@ -168,9 +172,9 @@ jobs:
 
   # ===========================================================================
   # Sign and publish this run's wheels on the channel the request names. As in
-  # the nightly it needs only the builds and runs alongside the tests; the
-  # `woa-publish-release` environment's reviewers see the test results before
-  # they approve the release job.
+  # the nightly it needs only the builds; the tests run once it is done, so the
+  # `woa-publish-release` environment's reviewers approve on the build and the
+  # signed-wheel validation's smoke tests, not the full test suite.
   #
   #   rehearsal   draft GitHub Release; nothing is published
   #   release     immutable GitHub Release, Kitmaker dry run, then production

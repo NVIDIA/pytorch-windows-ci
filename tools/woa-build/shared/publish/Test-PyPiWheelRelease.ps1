@@ -7,11 +7,15 @@
   Download exact released wheels from pypi.nvidia.com and smoke-test them.
 .DESCRIPTION
   This helper does not call Kitmaker. It can be run locally against an already
-  published torch/torchaudio/torchvision wheel set.
+  published torch/torchaudio/torchvision wheel set. A release that ships torch alone names
+  the extension wheels its users get alongside it in -Companions (exact pins, e.g.
+  'torchvision==0.29.2+cu135'), and they are installed from the same index and smoke-tested
+  with it.
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][string[]] $WheelFileName,
+    [string[]] $Companions = @(),
     [Parameter(Mandatory)][string] $PythonExecutable,
     [string] $IndexUrl = 'https://pypi.nvidia.com/nvtorch_oot_nightly',
     [string] $ExtraIndexUrl = 'https://pypi.org/simple',
@@ -31,10 +35,12 @@ function Get-WheelRequirement {
     return [pscustomobject]@{ package = $Matches[1]; version = $Matches[2]; file = $FileName }
 }
 
-if ($WheelFileName.Count -ne 3 -or
-    (@($WheelFileName | ForEach-Object { (Get-WheelRequirement $_).package } |
-            Sort-Object -Unique) -join ',') -ne 'torch,torchaudio,torchvision') {
-    throw 'PyPI verification requires exactly one torch, torchaudio, and torchvision wheel.'
+$Companions = @($Companions | Where-Object { $_ })
+$released = @($WheelFileName | ForEach-Object { (Get-WheelRequirement $_).package })
+$pinned = @($Companions | ForEach-Object { if ($_ -match '^(torchaudio|torchvision)==\d+(\.\d+)+\+[a-z0-9]+(\.[a-z0-9]+)*$') { $Matches[1] } })
+if ($pinned.Count -ne $Companions.Count -or
+    (@($released + $pinned | Sort-Object) -join ',') -ne 'torch,torchaudio,torchvision') {
+    throw 'PyPI verification requires one torch wheel, and one torchaudio and torchvision wheel or exact companion pin (torchvision==0.29.2+cu135) each.'
 }
 if (-not (Test-Path -LiteralPath $PythonExecutable -PathType Leaf)) {
     throw "Python executable not found: $PythonExecutable"
@@ -53,31 +59,47 @@ if (-not [string]::IsNullOrWhiteSpace($ExpectedHashesJson)) {
 }
 $workRoot = Join-Path ([IO.Path]::GetTempPath()) ("pytorch-pypi-verify-{0}" -f [guid]::NewGuid().ToString('N'))
 $downloadRoot = Join-Path $workRoot 'download'
+$companionRoot = Join-Path $workRoot 'companions'
 $venvRoot = Join-Path $workRoot 'venv'
-try {
-    New-Item -ItemType Directory -Path $downloadRoot -Force | Out-Null
-    foreach ($requirement in $requirements) {
-        $timer = [Diagnostics.Stopwatch]::StartNew()
-        while ($true) {
-            & $PythonExecutable -m pip download --disable-pip-version-check --no-input `
-                --no-cache-dir --only-binary=:all: --no-deps --index-url $IndexUrl `
-                --dest $downloadRoot "$($requirement.package)==$($requirement.version)" 2>&1 |
-                Out-Host
-            if ($LASTEXITCODE -eq 0) { break }
-            if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
-                throw "Could not download $($requirement.package)==$($requirement.version) from $IndexUrl within $TimeoutSeconds seconds."
-            }
-            Write-Information ("[pypi-verify][INFO] waiting for {0}=={1}; elapsed_seconds={2}" -f `
-                    $requirement.package, $requirement.version, [int]$timer.Elapsed.TotalSeconds) `
-                -InformationAction Continue
-            Start-Sleep -Seconds $PollSeconds
+
+function Save-FromIndex {
+    param([Parameter(Mandatory)][string] $Requirement, [Parameter(Mandatory)][string] $Destination)
+    $timer = [Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        & $PythonExecutable -m pip download --disable-pip-version-check --no-input `
+            --no-cache-dir --only-binary=:all: --no-deps --index-url $IndexUrl `
+            --dest $Destination $Requirement 2>&1 |
+            Out-Host
+        if ($LASTEXITCODE -eq 0) { return }
+        if ($timer.Elapsed.TotalSeconds -ge $TimeoutSeconds) {
+            throw "Could not download $Requirement from $IndexUrl within $TimeoutSeconds seconds."
         }
+        Write-Information ("[pypi-verify][INFO] waiting for {0}; elapsed_seconds={1}" -f `
+                $Requirement, [int]$timer.Elapsed.TotalSeconds) `
+            -InformationAction Continue
+        Start-Sleep -Seconds $PollSeconds
+    }
+}
+
+try {
+    New-Item -ItemType Directory -Path $downloadRoot, $companionRoot -Force | Out-Null
+    foreach ($requirement in $requirements) {
+        Save-FromIndex "$($requirement.package)==$($requirement.version)" $downloadRoot
+    }
+    foreach ($pin in $Companions) {
+        Save-FromIndex $pin $companionRoot
     }
 
     $downloaded = @(Get-ChildItem -LiteralPath $downloadRoot -File -Filter '*.whl')
-    if ($downloaded.Count -ne 3 -or
+    if ($downloaded.Count -ne $WheelFileName.Count -or
         (@($downloaded.Name | Sort-Object) -join ',') -ne (@($WheelFileName | Sort-Object) -join ',')) {
         throw "PyPI returned an unexpected wheel set: $($downloaded.Name -join ', ')."
+    }
+    $companionWheels = @(Get-ChildItem -LiteralPath $companionRoot -File -Filter '*.whl' | Sort-Object Name)
+    $prefixes = @($Companions | ForEach-Object { ($_ -replace '==', '-') + '-' })
+    $strays = @($companionWheels | Where-Object { $name = $_.Name; @($prefixes | Where-Object { $name.StartsWith($_) }).Count -ne 1 })
+    if ($companionWheels.Count -ne $Companions.Count -or $strays.Count -gt 0) {
+        throw "$IndexUrl returned $($companionWheels.Name -join ', ') for $($Companions -join ' ')."
     }
     foreach ($wheel in $downloaded) {
         if ($expectedHashes.ContainsKey($wheel.Name)) {
@@ -97,7 +119,7 @@ try {
     if (-not [string]::IsNullOrWhiteSpace($ExtraIndexUrl)) {
         $installArguments += @('--extra-index-url', $ExtraIndexUrl)
     }
-    $installArguments += @($downloaded.FullName)
+    $installArguments += @($downloaded.FullName) + @($companionWheels.FullName)
     & $venvPython @installArguments 2>&1 | Out-Host
     if ($LASTEXITCODE -ne 0) { throw 'Installing the released wheel set failed.' }
 
@@ -123,6 +145,12 @@ print("pypi-release-smoke-ok", torch.__version__, torchaudio.__version__, torchv
             [pscustomobject]@{
                 filename = $_.Name
                 size = $_.Length
+                sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+            }
+        })
+        companions = @($companionWheels | ForEach-Object {
+            [pscustomobject]@{
+                filename = $_.Name
                 sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
             }
         })

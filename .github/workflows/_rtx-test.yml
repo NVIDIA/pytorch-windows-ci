@@ -452,8 +452,19 @@ jobs:
       - name: Fetch pytorch submodules (retried)
         shell: bash
         working-directory: pytorch
+        env:
+          # Anonymous clones from the cluster's shared egress IP can be refused
+          # with an auth challenge (git fails with "could not read Username"),
+          # so authenticate to github.com. The header is passed through the
+          # environment of this step only and never written to a .git/config.
+          SUBMODULE_TOKEN: ${{ github.token }}
         run: |
           set -uo pipefail
+          auth=$(printf 'x-access-token:%s' "$SUBMODULE_TOKEN" | base64 -w0)
+          echo "::add-mask::${auth}"
+          export GIT_CONFIG_COUNT=1
+          export GIT_CONFIG_KEY_0=http.https://github.com/.extraheader
+          export GIT_CONFIG_VALUE_0="AUTHORIZATION: basic ${auth}"
           for attempt in 1 2 3; do
             if git submodule update --init --recursive --depth 1 --jobs 4; then
               echo "pytorch submodules ready (attempt ${attempt})"

@@ -14,8 +14,11 @@
 
     1. Re-verify every native file's Authenticode signature and timestamp
        (verify-wheel-signatures.ps1), against the artifact as downloaded here.
-    2. Install the three signed wheels into a brand-new venv and run a CUDA smoke test,
-       then shared/test/extension_smoke.py over torchaudio and torchvision.
+    2. Install the signed wheels into a brand-new venv and run a CUDA smoke test,
+       then shared/test/extension_smoke.py over torchaudio and torchvision. An extension
+       this publication does not ship (-Packages) comes from -CompanionIndexUrl as the
+       exact -Companions pin instead, so a torch-only release is tested with the extension
+       wheels its users will get alongside it.
 
   The report records the SHA-256 of each wheel it validated, so a wheel swapped after this
   step no longer matches and cannot be published.
@@ -32,6 +35,16 @@
 .PARAMETER ExpectedSubject
   Forwarded to verify-wheel-signatures.ps1.
 
+.PARAMETER Packages
+  The packages this publication ships, space-separated; torch is always one of them. See
+  Note [A release may ship torch alone] in scripts/publish/wheel_repack.py.
+
+.PARAMETER Companions
+  One exact pin per extension that is not shipped, e.g. 'torchvision==0.29.2+cu135'.
+
+.PARAMETER CompanionIndexUrl
+  The index the companions are installed from.
+
 .NOTES
   Exit code 0 when both checks pass, 1 otherwise.
 #>
@@ -40,10 +53,26 @@ param(
     [Parameter(Mandatory)][string] $WheelDir,
     [Parameter(Mandatory)][string] $VenvActivate,
     [Parameter(Mandatory)][string] $ReportPath,
-    [string] $ExpectedSubject = ''
+    [string] $ExpectedSubject = '',
+    [string] $Packages = 'torch torchaudio torchvision',
+    [string] $Companions = '',
+    [string] $CompanionIndexUrl = 'https://pypi.nvidia.com/nvtorch_oot'
 )
 
 $ErrorActionPreference = 'Stop'
+
+$shipped = @($Packages -split '[\s,]+' | Where-Object { $_ })
+$pins = @($Companions -split '\s+' | Where-Object { $_ })
+$unknown = @($shipped | Where-Object { $_ -notin @('torch', 'torchaudio', 'torchvision') })
+$pinned = @($pins | ForEach-Object { if ($_ -match '^(torchaudio|torchvision)==\d+(\.\d+)+\+[a-z0-9]+(\.[a-z0-9]+)*$') { $Matches[1] } })
+$unpinned = @(@('torchaudio', 'torchvision') | Where-Object { $shipped -notcontains $_ -and $pinned -notcontains $_ })
+$doubled = @($pinned | Where-Object { $shipped -contains $_ })
+if ($shipped -notcontains 'torch' -or $unknown.Count -gt 0 -or $pinned.Count -ne $pins.Count -or
+    $unpinned.Count -gt 0 -or $doubled.Count -gt 0 -or @($pinned | Sort-Object -Unique).Count -ne $pinned.Count) {
+    Write-Host ("::error title=validate signed wheels::-Packages '$Packages' and -Companions '$Companions' must " +
+        "together name torch and one exact pin, local version included (torchvision==0.29.2+cu135), for each extension that is not shipped")
+    exit 1
+}
 
 $python = Join-Path (Split-Path -Parent $VenvActivate) 'python.exe'
 if (-not (Test-Path -LiteralPath $python -PathType Leaf)) {
@@ -57,9 +86,11 @@ New-Item -ItemType Directory -Force -Path $work | Out-Null
 $signatureStatus = 'failed'
 $smokeStatus = 'not-run'
 $smokeDetail = $null
+$companionRecord = @()
 try {
     & (Join-Path $PSScriptRoot 'verify-wheel-signatures.ps1') -WheelDir $WheelDir `
-        -ReportPath (Join-Path $work 'signature-recheck.json') -ExpectedSubject $ExpectedSubject
+        -ReportPath (Join-Path $work 'signature-recheck.json') -ExpectedSubject $ExpectedSubject `
+        -ExpectedWheelCount $shipped.Count
     if ($LASTEXITCODE -eq 0) { $signatureStatus = 'passed' }
 
     if ($signatureStatus -eq 'passed') {
@@ -68,7 +99,32 @@ try {
         & $python -m venv $venv
         if ($LASTEXITCODE -ne 0) { throw "could not create the smoke-test venv at $venv" }
         $smokePython = Join-Path $venv 'Scripts\python.exe'
-        & $smokePython -m pip install --disable-pip-version-check --no-input @($wheels | ForEach-Object FullName)
+        # Companions come from the companion index alone, by exact filename, and their
+        # native files must carry valid, timestamped signatures before anything imports
+        # them. The signer is recorded rather than pinned: wheels published before the
+        # certificate profile changed carry an older subject.
+        $companionDir = Join-Path $work 'companions'
+        foreach ($pin in $pins) {
+            & $smokePython -m pip download --disable-pip-version-check --no-input --no-cache-dir `
+                --only-binary=:all: --no-deps --index-url $CompanionIndexUrl --dest $companionDir $pin | Out-Host
+            if ($LASTEXITCODE -ne 0) { throw "could not download $pin from $CompanionIndexUrl" }
+        }
+        $companionWheels = @(if ($pins.Count -gt 0) { Get-ChildItem -LiteralPath $companionDir -Filter '*.whl' -File | Sort-Object Name })
+        $prefixes = @($pins | ForEach-Object { ($_ -replace '==', '-') + '-' })
+        $strays = @($companionWheels | Where-Object { $name = $_.Name; @($prefixes | Where-Object { $name.StartsWith($_) }).Count -ne 1 })
+        if ($companionWheels.Count -ne $pins.Count -or $strays.Count -gt 0) {
+            throw "$CompanionIndexUrl returned $($companionWheels.Name -join ', ') for $($pins -join ' ')"
+        }
+        if ($pins.Count -gt 0) {
+            $companionCheck = Join-Path $work 'companion-signatures.json'
+            & (Join-Path $PSScriptRoot 'verify-wheel-signatures.ps1') -WheelDir $companionDir `
+                -ReportPath $companionCheck -ExpectedWheelCount $pins.Count
+            if ($LASTEXITCODE -ne 0) { throw "the companion wheels from $CompanionIndexUrl are not all signed and timestamped" }
+            $companionRecord = @((Get-Content -LiteralPath $companionCheck -Raw | ConvertFrom-Json).wheels |
+                ForEach-Object { [ordered]@{ filename = $_.filename; sha256 = $_.sha256; signers = @($_.signers.subject | Sort-Object -Unique) } })
+        }
+        $installArguments = @('-m', 'pip', 'install', '--disable-pip-version-check', '--no-input')
+        & $smokePython @installArguments @($wheels | ForEach-Object FullName) @($companionWheels | ForEach-Object FullName)
         if ($LASTEXITCODE -ne 0) { throw 'installing the signed wheel set into a clean venv failed' }
         $smoke = @'
 import json, torch, torchaudio, torchvision
@@ -112,6 +168,8 @@ if ($parent) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
     signatures     = $signatureStatus
     smoke          = $smokeStatus
     smoke_detail   = $smokeDetail
+    companion_pins = @($pins)
+    companions     = @($companionRecord)
     wheels         = @($wheels | ForEach-Object {
             [pscustomobject][ordered]@{
                 filename = $_.Name

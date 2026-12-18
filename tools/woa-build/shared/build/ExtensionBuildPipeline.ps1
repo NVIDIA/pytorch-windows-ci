@@ -287,11 +287,26 @@ function Invoke-PytorchExtensionBuild {
     Set-Location -LiteralPath $repoRoot
     Write-CiPhase -State 'PASS' -Phase "${phase}_git_clone" -Component $component
 
+    # A release build names the version it expects (`<EXT>_RELEASE_VERSION`) and refuses a
+    # checkout whose version.txt disagrees; a nightly derives it from version.txt and the date.
+    $releaseVersion = switch ($ExtName) {
+        'torchaudio'  { Resolve-CiEnv -Name 'TORCHAUDIO_RELEASE_VERSION' }
+        'torchvision' { Resolve-CiEnv -Name 'TORCHVISION_RELEASE_VERSION' }
+        default       { '' }
+    }
     $nightlyDate = Resolve-CiEnv -Name 'NIGHTLY_DATE'
-    if (-not [string]::IsNullOrWhiteSpace($nightlyDate)) {
-        $baseVersion = (Get-Content -LiteralPath (Join-Path $repoRoot 'version.txt') -Raw).Trim() -replace 'a0$', ''
+    if (-not [string]::IsNullOrWhiteSpace($releaseVersion) -or -not [string]::IsNullOrWhiteSpace($nightlyDate)) {
+        $versionTxt = (Get-Content -LiteralPath (Join-Path $repoRoot 'version.txt') -Raw).Trim()
         $cudaLabel = (Resolve-CiEnv -Name 'CUDA_VERSION') -replace '\.', ''
-        Set-CiEnv -Name 'BUILD_VERSION' -Value "${baseVersion}.dev${nightlyDate}+cu${cudaLabel}" | Out-Null
+        if (-not [string]::IsNullOrWhiteSpace($releaseVersion)) {
+            if ($versionTxt -ne $releaseVersion) {
+                throw "$ExtName version.txt says '$versionTxt', but this is a release build of $releaseVersion"
+            }
+            Set-CiEnv -Name 'BUILD_VERSION' -Value "${releaseVersion}+cu${cudaLabel}" | Out-Null
+        } else {
+            $baseVersion = $versionTxt -replace 'a0$', ''
+            Set-CiEnv -Name 'BUILD_VERSION' -Value "${baseVersion}.dev${nightlyDate}+cu${cudaLabel}" | Out-Null
+        }
     }
 
     $logsDir = Get-ExtensionLogsDir

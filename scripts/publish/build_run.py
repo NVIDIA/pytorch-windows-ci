@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: MIT
-"""Decide whether a `windows-woa-build-test` run's wheels may enter signing, and which cells.
+"""Decide whether a WoA build run's wheels may enter signing, and which cells.
 
 `_woa-sign-publish.yml` signs and publishes the wheels of a build run: the
-nightly's own, while its tests are still running, or an earlier one by id from
-`windows-woa-publish.yml` where a repository carries it. This is the step that
+nightly's or the release workflow's own, while its tests are still running, or
+an earlier one by id from `windows-woa-publish.yml` where a repository carries
+it. This is the step that
 decides whether that run is one whose output we are willing to put our
 signature on.
 
@@ -13,9 +14,32 @@ Note [Only our own scheduled or dispatched builds are signable]
     A build started by `repository_dispatch` is the relayed-PR path: it built a
     PyTorch pull request, and its wheels must never be signed or published.
     A run whose head repository is not this one - a
-    fork - is excluded the same way, as is any workflow other than the build
-    orchestrator. These are properties of the run as GitHub records them, not of
+    fork - is excluded the same way, as is any workflow other than the two build
+    orchestrators. These are properties of the run as GitHub records them, not of
     anything the run itself wrote, so a build cannot talk its way past them.
+
+Note [Each build workflow publishes only to its own channel]
+    The nightly builds `.dev<date>` wheels from upstream `main`; the release
+    workflow builds dateless wheels from the commits a reviewed request names
+    (release_request.py). Each one's wheels may go to its own channel, or to a
+    rehearsal, and nowhere else, so a nightly build can never be put on
+    `nvtorch_oot` and a release build never on `nvtorch_oot_nightly`.
+
+    `release` is also refused outside RELEASE_REPOSITORY. A copy of these
+    workflows anywhere else - a fork, or a repository that rehearses them with a
+    manual publisher taking any run id and channel - would otherwise claim this
+    repository's filenames on `nvtorch_oot` for good.
+
+Note [A release publishes every cell or none]
+    A nightly may go out without a cell that failed: tomorrow's nightly brings
+    it back. A release cannot. Its GitHub Release is immutable, a cell missing
+    from it can never join it (Note [A cell cannot join its release late] in
+    github_release.py), and release_request.py will not build the version
+    again. So a `release` publication refuses a run in which any cell's build
+    did not succeed, or a request for fewer cells than built. The release
+    workflow also names every cell in `python-versions`, so a cell that fails to
+    sign or validate stops select_cells.py the same way. Either way it stops
+    before the GitHub Release exists, and "Re-run failed jobs" can try again.
 
 Note [Only default-branch builds are signable, in every channel]
     A dispatched build from a feature branch runs that branch's build scripts,
@@ -74,6 +98,13 @@ from pathlib import Path
 from typing import IO, Callable
 
 BUILD_WORKFLOW = ".github/workflows/windows-woa-build-test.yml"
+RELEASE_WORKFLOW = ".github/workflows/windows-woa-release.yml"
+# See Note [Each build workflow publishes only to its own channel].
+CHANNELS_BY_WORKFLOW = {
+    BUILD_WORKFLOW: ("rehearsal", "nightly"),
+    RELEASE_WORKFLOW: ("rehearsal", "release"),
+}
+RELEASE_REPOSITORY = "NVIDIA/pytorch-windows-ci"
 TRUSTED_EVENTS = ("schedule", "workflow_dispatch")
 _LABEL = re.compile(r"^py3(\d+)(t?)$")
 _ARTIFACT = re.compile(r"^woa-(py3\d+t?)-cu135-(\d+)$")
@@ -159,8 +190,14 @@ def resolve(
     """The build run's identity and the cells whose wheels may be signed."""
     run_id = str(run.get("id", ""))
     problems = []
-    if not str(run.get("path", "")).endswith(BUILD_WORKFLOW):
-        problems.append(f"run {run_id} is {run.get('path')!r}, not {BUILD_WORKFLOW}")
+    path = str(run.get("path", ""))
+    workflow = next((w for w in CHANNELS_BY_WORKFLOW if path.endswith(w)), None)
+    if workflow is None:
+        problems.append(f"run {run_id} is {run.get('path')!r}, not {' or '.join(CHANNELS_BY_WORKFLOW)}")
+    elif channel not in CHANNELS_BY_WORKFLOW[workflow]:
+        problems.append(f"a {workflow} build cannot be published to the {channel!r} channel")
+    if channel == "release" and repository != RELEASE_REPOSITORY:
+        problems.append(f"only {RELEASE_REPOSITORY} publishes to the 'release' channel, not {repository!r}")
     head_repository = (run.get("head_repository") or {}).get("full_name")
     if head_repository != repository:
         problems.append(f"run {run_id} built {head_repository!r}, not {repository!r}")
@@ -198,6 +235,13 @@ def resolve(
                     reasons.append(f"{version}: not a known cell")
             raise BuildRunError("requested cells cannot be published: " + "; ".join(reasons))
         eligible = [by_version[v] for v in sorted(wanted, key=lambda v: (v.rstrip("t"), v))]
+
+    if channel == "release":
+        cells = {m.group(1) for j in jobs if (m := _BUILD_JOB.match(j.get("name", "")))}
+        left_out = sorted(cells - set(eligible), key=lambda label: (label_to_version(label).rstrip("t"), label))
+        if left_out:
+            raise BuildRunError(f"a release publishes every cell or none (see Note [A release publishes every cell "
+                                f"or none]), but {', '.join(map(label_to_version, left_out))} would be left out")
 
     if not eligible:
         raise BuildRunError(f"run {run_id} has no cell with a successful build and an unexpired wheel artifact")

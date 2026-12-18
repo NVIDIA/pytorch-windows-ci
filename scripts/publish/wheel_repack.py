@@ -39,6 +39,17 @@ Note [A cell is the interpreter torch is built for]
     belongs in the cell exactly when pip on the cell's interpreter would install
     it; see Note [Compatibility is pip's, not a list of tag shapes] in
     wheel_tags.py.
+
+Note [A release may ship torch alone]
+    Every cell builds and tests torch, torchaudio and torchvision, but a release
+    may publish only some of them: torchaudio and torchvision are published once
+    as `py3-none` wheels and serve several torch releases, so a later release
+    of the same versions would only collide with the files the index already
+    has. `--packages` names what this publication ships; torch is always one of
+    them. Signing takes exactly one wheel of each and leaves the rest of the
+    build's wheels where they are, unsigned, so nothing downstream - the
+    manifest, the attestation, validation, the GitHub Release, Kitmaker - ever
+    sees them. Every later step that checks the set is given the same list.
 """
 
 from __future__ import annotations
@@ -149,10 +160,21 @@ def record_member(archive: zipfile.ZipFile) -> str:
     return records[0]
 
 
-def select_wheels(wheel_dir: Path) -> list[Path]:
-    """Exactly one torch, torchaudio and torchvision win_arm64 wheel, all installable together.
+def parse_packages(text: str) -> tuple[str, ...]:
+    """`torch torchvision` -> `("torch", "torchvision")`. See Note [A release may ship torch alone]."""
+    named = text.replace(",", " ").split()
+    unknown = sorted(set(named) - set(EXPECTED_PACKAGES))
+    if unknown:
+        raise ValueError(f"unknown packages {unknown}; expected some of {list(EXPECTED_PACKAGES)}")
+    if "torch" not in named:
+        raise ValueError(f"the packages must include torch, got {named}")
+    return tuple(p for p in EXPECTED_PACKAGES if p in named)
 
-    See Note [A cell is the interpreter torch is built for].
+
+def select_wheels(wheel_dir: Path, packages: tuple[str, ...] = EXPECTED_PACKAGES) -> list[Path]:
+    """Exactly one win_arm64 wheel of each of `packages`, all installable together.
+
+    See Note [A cell is the interpreter torch is built for] and Note [A release may ship torch alone].
     """
     wheels = sorted(p for p in wheel_dir.iterdir() if p.is_file() and p.suffix == ".whl")
     by_package: dict[str, list[Path]] = {}
@@ -165,12 +187,12 @@ def select_wheels(wheel_dir: Path) -> list[Path]:
         by_package.setdefault(parsed.package, []).append(wheel)
     problems = [
         f"expected exactly one {package} wheel, found {len(by_package.get(package, []))}"
-        for package in EXPECTED_PACKAGES
+        for package in packages
         if len(by_package.get(package, [])) != 1
     ]
     if problems:
         raise ValueError("; ".join(problems))
-    chosen = [by_package[package][0] for package in EXPECTED_PACKAGES]
+    chosen = [by_package[package][0] for package in packages]
     cell = wheel_tags.interpreter_of(by_package["torch"][0].name)
     strays = [p.name for p in chosen if not cell.installs(p.name)]
     if strays:
@@ -178,9 +200,9 @@ def select_wheels(wheel_dir: Path) -> list[Path]:
     return chosen
 
 
-def unpack(wheel_dir: Path, work_dir: Path) -> dict:
+def unpack(wheel_dir: Path, work_dir: Path, packages: tuple[str, ...] = EXPECTED_PACKAGES) -> dict:
     """Extract each wheel to `<work>/unpacked/<package>/` and record what must be signed."""
-    wheels = select_wheels(wheel_dir)
+    wheels = select_wheels(wheel_dir, packages)
     unpacked_root = work_dir / "unpacked"
     if unpacked_root.exists() and any(unpacked_root.iterdir()):
         raise ValueError(f"work directory is not empty: {unpacked_root}")
@@ -350,6 +372,8 @@ def main(argv: list[str] | None = None) -> int:
     p_unpack = sub.add_parser("unpack", help="extract the wheel set for signing")
     p_unpack.add_argument("--wheel-dir", type=Path, required=True)
     p_unpack.add_argument("--work-dir", type=Path, required=True)
+    p_unpack.add_argument("--packages", default=" ".join(EXPECTED_PACKAGES),
+                          help="the packages this publication ships; see Note [A release may ship torch alone]")
 
     p_repack = sub.add_parser("repack", help="repack the signed tree and write the manifest")
     p_repack.add_argument("--work-dir", type=Path, required=True)
@@ -362,7 +386,7 @@ def main(argv: list[str] | None = None) -> int:
     args = parser.parse_args(argv)
     try:
         if args.command == "unpack":
-            plan = unpack(args.wheel_dir, args.work_dir)
+            plan = unpack(args.wheel_dir, args.work_dir, parse_packages(args.packages))
             native = sum(len(w["native"]) for w in plan["wheels"])
             print(f"unpacked {len(plan['wheels'])} wheel(s), {native} native file(s) to sign")
             return 0

@@ -11,11 +11,11 @@ a resolver script must agree on. GitHub checks none of those couplings.
 These tests pin the properties that must survive any future edit:
 
   * a pull-request run can never sign or publish - publication is called only
-    by the nightly and, where a repository carries it, by the manual
-    re-publication workflow; a PR can reach neither, and the pipeline the PR
-    path does call requests no publication scope at all
-  * the nightly publishes only when opted in, and every input defaults to the
-    reversible path
+    by the nightly, the release workflow and, where a repository carries it, by
+    the manual re-publication workflow; a PR can reach none of them, and the
+    pipeline the PR path does call requests no publication scope at all
+  * the nightly publishes only when opted in, the release workflow only what its
+    reviewed request asks for, and every input defaults to the reversible path
   * signing credentials exist only on the hosted signing job, and Kitmaker
     credentials only on hosted publication jobs - never on the persistent
     self-hosted WoA runners
@@ -43,6 +43,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
 WORKFLOWS = ROOT / ".github" / "workflows"
+WOA_BUILD = ROOT / "tools" / "woa-build"
 PUBLISH_SCRIPTS = ROOT / "scripts" / "publish"
 
 sys.path.insert(0, str(PUBLISH_SCRIPTS))
@@ -50,6 +51,7 @@ sys.path.insert(0, str(PUBLISH_SCRIPTS))
 import build_run  # noqa: E402
 
 NIGHTLY = "windows-woa-build-test.yml"
+RELEASE = "windows-woa-release.yml"
 DISPATCH = "windows-woa-publish.yml"
 SIGN_PUBLISH = "_woa-sign-publish.yml"
 PR_PIPELINE = "_woa-pr-build-test.yml"
@@ -60,13 +62,13 @@ PUBLISH = "_woa-publish.yml"
 VERIFY = "_woa-verify.yml"
 BUILD_RUN_ID, PUBLISH_RUN_ID = "900", "4242"
 # (build run, publication run): windows-woa-publish.yml re-publishing an earlier
-# run, and the nightly publishing itself.
+# run, and the nightly or the release workflow publishing itself.
 RUN_PAIRS = [(BUILD_RUN_ID, PUBLISH_RUN_ID), (PUBLISH_RUN_ID, PUBLISH_RUN_ID)]
-CALLER_JOB = {NIGHTLY: "publication", DISPATCH: "publication"}
+CALLER_JOB = {NIGHTLY: "publication", RELEASE: "publication", DISPATCH: "publication"}
 # A repository that forbids manual runs carries no windows-woa-publish.yml, and
 # its nightly offers no `workflow_dispatch`.
 HAS_DISPATCH = (WORKFLOWS / DISPATCH).is_file()
-CALLERS = [NIGHTLY, DISPATCH] if HAS_DISPATCH else [NIGHTLY]
+CALLERS = [NIGHTLY, RELEASE, DISPATCH] if HAS_DISPATCH else [NIGHTLY, RELEASE]
 needs_dispatch = pytest.mark.skipif(not HAS_DISPATCH, reason=f"this repository carries no {DISPATCH}")
 
 
@@ -205,6 +207,10 @@ def test_publication_is_called_only_by_its_entry_points() -> None:
 def test_no_caller_is_reachable_from_a_pull_request(nightly: dict) -> None:
     """No `workflow_call` either: anything that could call them would inherit publication."""
     assert set(on(nightly)) <= {"schedule", "workflow_dispatch"}
+    release_triggers = on(load(RELEASE))
+    assert set(release_triggers) <= {"schedule", "workflow_dispatch"}
+    # What to release comes from the reviewed request file, never from whoever starts a run.
+    assert not (release_triggers.get("workflow_dispatch") or {}).get("inputs")
     if HAS_DISPATCH:
         assert set(on(load(DISPATCH))) == {"workflow_dispatch"}
 
@@ -212,7 +218,7 @@ def test_no_caller_is_reachable_from_a_pull_request(nightly: dict) -> None:
 def test_the_pr_path_calls_the_pr_pipeline_and_nothing_that_publishes() -> None:
     pull = load(UPSTREAM_PULL)
     assert pull["jobs"]["woa"]["uses"] == f"./.github/workflows/{PR_PIPELINE}"
-    assert not uses_targets(pull) & {NIGHTLY, DISPATCH, SIGN_PUBLISH, SIGN, PUBLISH, VERIFY}
+    assert not uses_targets(pull) & {NIGHTLY, RELEASE, DISPATCH, SIGN_PUBLISH, SIGN, PUBLISH, VERIFY}
 
 
 def test_the_pr_pipeline_requests_no_publication_scope() -> None:
@@ -325,6 +331,67 @@ def test_the_nightly_publishes_its_own_run(nightly: dict) -> None:
 
 
 # --------------------------------------------------------------------------
+# The release workflow publishes what its reviewed request says, and only that.
+# --------------------------------------------------------------------------
+
+
+def release_publication(**context: object) -> dict | None:
+    """What the release workflow's `publication` job would be called with, or None if skipped."""
+    context = {"needs.approve.result": "success", "needs.build.result": "success",
+               "needs.prep.outputs.go": "true", **context}
+    job = load(RELEASE)["jobs"]["publication"]
+    if not evaluate(job["if"], context):
+        return None
+    declared = on(load(SIGN_PUBLISH))["workflow_call"]["inputs"]
+    called = {}
+    for key in ("channel", "run-kitmaker-dry-run", "run-kitmaker-release", "kitmaker-probe"):
+        value = job["with"].get(key, declared[key].get("default"))
+        called[key] = evaluate(value, context) if "${{" in str(value) else value
+    return called
+
+
+def requested(channel: str, **context: object) -> dict[str, object]:
+    return {"github.event_name": "schedule", "needs.prep.outputs.channel": channel, **context}
+
+
+def test_a_release_request_runs_the_dry_run_then_production() -> None:
+    assert release_publication(**requested("release")) == \
+        {"channel": "release", "run-kitmaker-dry-run": True, "run-kitmaker-release": True, "kitmaker-probe": False}
+
+
+def test_a_rehearsal_request_is_a_draft_and_never_reaches_kitmaker() -> None:
+    assert release_publication(**requested("rehearsal")) == {"channel": "rehearsal", **NOTHING_ELSE}
+
+
+@pytest.mark.parametrize("go", ["false", "", None])
+def test_nothing_publishes_unless_the_request_said_go(go: str | None) -> None:
+    assert release_publication(**requested("release", **{"needs.prep.outputs.go": go})) is None
+
+
+@pytest.mark.parametrize("result", ["failure", "cancelled", "skipped"])
+def test_nothing_publishes_without_the_approval(result: str) -> None:
+    assert release_publication(**requested("release", **{"needs.approve.result": result})) is None
+
+
+def test_release_publication_follows_the_builds_not_the_tests() -> None:
+    job = load(RELEASE)["jobs"]["publication"]
+    assert job["needs"] == ["prep", "approve", "build"]
+    assert "conclusion" not in squash(job["if"])
+    assert release_publication(**requested("release", **{"needs.build.result": "failure"}))
+    assert release_publication(**requested("release", **{"needs.build.result": "skipped"})) is None
+
+
+def test_the_release_workflow_publishes_its_own_run_with_the_requests_justification() -> None:
+    called = load(RELEASE)["jobs"]["publication"]["with"]
+    assert called["build-run-id"] == "${{ github.run_id }}"
+    assert called["release-justification"] == "${{ needs.prep.outputs.justification }}"
+    # The value is used only in an `env:` of the publish gate, never pasted into a script.
+    gate = step_named(load(PUBLISH), "gate", "Validate the publication request")
+    assert gate["env"]["JUSTIFICATION"] == "${{ inputs.release-justification }}"
+    assert "inputs.release-justification" not in gate["run"]
+
+
+# --------------------------------------------------------------------------
 # Safe defaults.
 # --------------------------------------------------------------------------
 
@@ -346,7 +413,7 @@ def test_the_default_channel_is_a_draft_rehearsal(dispatch: dict) -> None:
 def test_a_nightly_dispatch_defaults_to_publishing_nothing(nightly: dict) -> None:
     inputs = on(nightly)["workflow_dispatch"]["inputs"]
     assert inputs["publish-channel"]["default"] == "none"
-    # The release channel is for windows-woa-publish.yml, which takes a justification.
+    # A nightly build can never be released; releases come from windows-woa-release.yml.
     assert set(inputs["publish-channel"]["options"]) == {"none", "rehearsal", "nightly"}
     assert inputs["kitmaker"]["default"] == "none"
 
@@ -547,6 +614,16 @@ def test_package_metadata_is_checked_before_validation(sign: dict) -> None:
     assert "twine check" in step_named(sign, "validate", "Check package metadata")["run"]
 
 
+def test_a_failed_attestation_is_retried_once_and_a_second_failure_fails_the_job(sign: dict) -> None:
+    attest, retry = uses(sign, "sign", "actions/attest@")
+    assert attest["continue-on-error"] is True and "if" not in attest
+    assert retry["if"] == f"steps.{attest['id']}.outcome == 'failure'" and "continue-on-error" not in retry
+    names = [s.get("name") for s in steps(sign, "sign")]
+    wait = step_named(sign, "sign", "Wait before retrying the attestation")
+    assert wait["if"] == retry["if"]
+    assert names.index(attest["name"]) + 1 == names.index(wait["name"]) == names.index(retry["name"]) - 1
+
+
 def test_signing_refuses_to_start_without_a_pinned_signer_subject(sign: dict) -> None:
     """Without it, both signature checks accept any valid signer, so a wrong
     certificate profile would go unnoticed."""
@@ -560,7 +637,8 @@ def test_signing_attests_every_file_the_release_job_checks(sign: dict) -> None:
     sys.path.insert(0, str(PUBLISH_SCRIPTS))
     import attestations
 
-    (attest,) = uses(sign, "sign", "actions/attest@")
+    attest, retry = uses(sign, "sign", "actions/attest@")
+    assert retry["with"] == attest["with"] and retry["uses"] == attest["uses"]
     assert attestations.SIGNER_WORKFLOW == f".github/workflows/{SIGN}"
     upload = step_named(sign, "sign", "Upload signed wheels + evidence")["with"]["path"]
     attested = [p.strip().replace("${{ inputs.python-label }}", "py313")
@@ -670,6 +748,30 @@ def test_every_stage_uses_the_resolved_cells_and_build_run(flow: dict) -> None:
     assert jobs["verify"]["strategy"]["matrix"]["config"] == "${{ fromJSON(needs.select.outputs.cells) }}"
     assert jobs["sign"]["with"]["build-run-id"] == "${{ needs.resolve.outputs.build-run-id }}"
     assert jobs["publish"]["with"]["build-run-id"] == "${{ needs.resolve.outputs.build-run-id }}"
+
+
+def test_every_stage_ships_and_checks_the_same_packages(flow: dict, sign: dict, publish: dict, verify: dict) -> None:
+    """See Note [A release may ship torch alone] in wheel_repack.py."""
+    jobs = flow["jobs"]
+    for stage, workflow in (("sign", sign), ("publish", publish), ("verify", verify)):
+        inputs = on(workflow)["workflow_call"]["inputs"]
+        assert inputs["packages"]["default"] == on(flow)["workflow_call"]["inputs"]["packages"]["default"] \
+            == "torch torchaudio torchvision"
+        assert jobs[stage]["with"]["packages"] == "${{ inputs.packages }}"
+    for stage in ("sign", "verify"):
+        assert jobs[stage]["with"]["companions"] == "${{ inputs.companions }}"
+    assert '--packages "$env:PACKAGES"' in step_named(sign, "sign", "Unpack wheels for signing")["run"]
+    validate = step_named(sign, "validate", "Validate signed wheels on WoA hardware")
+    assert '-Packages "$env:PACKAGES" -Companions "$env:COMPANIONS"' in squash(validate["run"])
+    assert validate["env"]["PACKAGES"] == "${{ inputs.packages }}"
+    recheck = step_named(sign, "sign", "Verify signatures in the repacked wheels")
+    validator = (WOA_BUILD / "validate-signed-wheels.ps1").read_text(encoding="utf-8")
+    assert recheck["env"]["PACKAGES"] == "${{ inputs.packages }}"
+    for source, packages in ((recheck["run"], "$env:PACKAGES"), (validator, "$Packages")):
+        assert f"$shipped = @({packages} -split '[\\s,]+' | Where-Object {{ $_ }})" in source
+        assert "-ExpectedWheelCount $shipped.Count" in source
+    release = next(s for s in steps(publish, "github-release") if "github_release.py" in str(s.get("run", "")))
+    assert '--packages "$PACKAGES"' in release["run"] and release["env"]["PACKAGES"] == "${{ inputs.packages }}"
 
 
 @pytest.mark.parametrize("caller", CALLERS)

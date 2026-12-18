@@ -170,6 +170,29 @@ def test_release_requests_need_every_package() -> None:
         km.release_requests(report, channel="nightly", pic="p")
 
 
+def torch_only_report() -> dict:
+    report = release_report(packages=["torch"])
+    report["assets"] = [a for a in report["assets"] if not a["name"].startswith(("torchaudio-", "torchvision-"))]
+    return report
+
+
+def test_a_torch_only_release_sends_only_torch() -> None:
+    requests = km.release_requests(torch_only_report(), channel="nightly", pic="p")
+    assert [r.package for r in requests] == ["torch"]
+
+
+def test_a_torch_only_release_refuses_an_extension_it_did_not_name() -> None:
+    report = release_report(packages=["torch"])
+    with pytest.raises(km.KitmakerError, match="expected wheels for \\['torch'\\]"):
+        km.release_requests(report, channel="nightly", pic="p")
+
+
+@pytest.mark.parametrize("packages", [["torchvision"], ["torch", "numpy"]])
+def test_release_report_packages_must_be_torch_and_known_extensions(packages: list[str]) -> None:
+    with pytest.raises(km.KitmakerError, match="must include torch"):
+        km.release_requests(release_report(packages=packages), channel="nightly", pic="p")
+
+
 def test_one_stable_abi_wheel_serves_every_cell() -> None:
     report = release_report()
     abi3 = f"torchaudio-{VERSION}-cp310-abi3-win_arm64.whl"

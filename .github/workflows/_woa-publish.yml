@@ -47,6 +47,11 @@ on:
         description: "Space-separated labels of the cells to release, as scripts/publish/select_cells.py chose them. The release carries exactly these."
         type: string
         required: true
+      packages:
+        description: "What each cell's manifest must hold; see Note [A release may ship torch alone] in scripts/publish/wheel_repack.py."
+        type: string
+        required: false
+        default: "torch torchaudio torchvision"
       release-justification:
         description: "Required for channel=release. Recorded in the release notes."
         type: string
@@ -205,13 +210,14 @@ jobs:
           CHANNEL: ${{ inputs.channel }}
           BUILD_RUN_ID: ${{ inputs.build-run-id }}
           CELLS: ${{ inputs.cells }}
+          PACKAGES: ${{ inputs.packages }}
           JUSTIFICATION: ${{ inputs.release-justification }}
         run: |
           set -euo pipefail
           python3 oot/scripts/publish/github_release.py \
             --asset-dir assets --channel "$CHANNEL" \
             --repository "$GITHUB_REPOSITORY" --target-sha "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID" \
-            --build-run-id "$BUILD_RUN_ID" --cells "$CELLS" \
+            --build-run-id "$BUILD_RUN_ID" --cells "$CELLS" --packages "$PACKAGES" \
             --justification "$JUSTIFICATION" --report report/release-report.json
           echo "tag=$(jq -r .tag report/release-report.json)" >> "$GITHUB_OUTPUT"
           echo "cells=$(jq -c .cells report/release-report.json)" >> "$GITHUB_OUTPUT"

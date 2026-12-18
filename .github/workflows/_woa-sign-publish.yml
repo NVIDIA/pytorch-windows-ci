@@ -3,7 +3,8 @@
 
 name: _woa-sign-publish
 
-# Sign, validate and publish the WoA wheels built by a `windows-woa-build-test` run:
+# Sign, validate and publish the WoA wheels built by a `windows-woa-build-test` or
+# `windows-woa-release` run:
 #
 #   resolve   vet the build run, list the cells that built, and hash each cell's files after
 #             checking its artifact against GitHub's upload digest (scripts/publish/build_run.py)
@@ -22,9 +23,10 @@ name: _woa-sign-publish
 #
 # See docs/woa-wheel-publishing.md.
 #
-# CALLERS. windows-woa-build-test.yml calls this on its own run once the builds finish,
-# alongside the tests. A repository that allows manual runs can also carry
-# windows-woa-publish.yml, which calls it on an earlier run by id. The PR
+# CALLERS. windows-woa-build-test.yml and windows-woa-release.yml call this on their own
+# run once the builds finish. A repository that allows manual runs can also carry
+# windows-woa-publish.yml, which calls it on an earlier run by id. build_run.py lets each
+# build workflow publish only to its own channel or a rehearsal. The PR
 # path, upstream-pull.yml -> _woa-pr-build-test.yml, does not: GitHub makes a caller grant
 # every permission any nested job requests - `if:` or not - and this file needs
 # `contents: write`, so nothing a pull request can reach ever holds publication scope.
@@ -38,7 +40,7 @@ on:
   workflow_call:
     inputs:
       build-run-id:
-        description: "Run id of the windows-woa-build-test run whose wheels to sign and publish."
+        description: "Run id of the windows-woa-build-test or windows-woa-release run whose wheels to sign and publish."
         type: string
         required: true
       channel:
@@ -51,6 +53,16 @@ on:
         required: false
         default: ""
       release-justification:
+        type: string
+        required: false
+        default: ""
+      packages:
+        description: "What each cell ships, space-separated; torch always. See Note [A release may ship torch alone] in scripts/publish/wheel_repack.py."
+        type: string
+        required: false
+        default: "torch torchaudio torchvision"
+      companions:
+        description: "Exact pins (e.g. `torchvision==0.29.2+cu135`) of the extensions not shipped, smoke-tested from the index beside the new torch."
         type: string
         required: false
         default: ""
@@ -142,6 +154,8 @@ jobs:
       # those patterns off the unsigned build artifacts.
       signed-artifact: woa-${{ matrix.config.label }}-cu135-signed-${{ github.run_id }}
       validation-artifact: woa-${{ matrix.config.label }}-cu135-validation-${{ github.run_id }}
+      packages: ${{ inputs.packages }}
+      companions: ${{ inputs.companions }}
 
   # `needs.sign.result` is `failure` as soon as any one cell fails, so it cannot pick the
   # cells to release. This job runs whatever that result is, reads each cell's own sign
@@ -194,6 +208,7 @@ jobs:
       channel: ${{ inputs.channel }}
       build-run-id: ${{ needs.resolve.outputs.build-run-id }}
       cells: ${{ needs.select.outputs.labels }}
+      packages: ${{ inputs.packages }}
       release-justification: ${{ inputs.release-justification }}
       run-kitmaker-dry-run: ${{ inputs.run-kitmaker-dry-run }}
       run-kitmaker-release: ${{ inputs.run-kitmaker-release }}
@@ -221,3 +236,5 @@ jobs:
       # Can be fewer than `select` chose: see Note [A cell cannot join its release late]
       # in scripts/publish/github_release.py.
       released-cells: ${{ needs.publish.outputs.released-cells }}
+      packages: ${{ inputs.packages }}
+      companions: ${{ inputs.companions }}

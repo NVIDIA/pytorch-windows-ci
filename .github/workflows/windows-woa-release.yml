@@ -1,0 +1,296 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: MIT
+
+name: windows-woa-release
+
+# Build, test, sign and publish the WoA wheels of a stable PyTorch release -
+# torch, torchaudio and torchvision for every Python cell the nightly builds -
+# to pypi.nvidia.com/nvtorch_oot.
+#
+# There is no input. What to release is the reviewed request file
+# `.github/woa-release.json`: the daily schedule reads it, and builds nothing
+# unless it asks for a release that has not run yet. So a release starts by
+# merging a PR to that file, and the run then waits for one approval on the
+# `woa-release-approval` environment before it builds anything. See
+# docs/woa-wheel-publishing.md and the Notes in scripts/publish/release_request.py.
+#
+# Shape:
+#
+#   prep         read the request: go, or end here
+#     |
+#   approve      the release's one human approval
+#     |
+#   build        the nightly's matrix, from the request's commits, dateless versions
+#     +-> test          the nightly's matrix
+#     +-> publication   sign -> GitHub Release -> Kitmaker -> verify, on the request's channel
+#   test-summary
+#
+# The build and test jobs are the nightly's, cell for cell
+# (`scripts/publish/tests/test_woa_release_pipeline.py`), so publication reads
+# the same job and artifact names. No HUD reporting: a release commit is not a
+# nightly of upstream main.
+
+on:
+  # No `workflow_call` and no `pull_request`: nothing a PR can reach may call
+  # a workflow that holds publication scope.
+  schedule:
+    # Daily; a day with nothing to do ends in `prep` on a hosted runner. 14:00
+    # IST, so the approval below lands while its reviewers are at work, and
+    # ahead of the nightly's 09:50 UTC. The two share the arm64 pool, so a
+    # release run queues behind whatever the nightly left there.
+    - cron: "30 8 * * *"
+  # Manual/workflow_dispatch is intentionally NOT offered for this repo.
+
+# One release run at a time. A run waiting on its environment approval holds
+# this group; the next scheduled run waits behind it (GitHub keeps only the
+# newest waiting one) and then finds this request already ran.
+concurrency:
+  group: windows-woa-release
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  RELEASE_REQUEST: .github/woa-release.json
+  # The only repository allowed `publish: release`; see Note [Only the public
+  # repository releases] in scripts/publish/release_request.py.
+  RELEASE_REPOSITORY: NVIDIA/pytorch-windows-ci
+
+jobs:
+  prep:
+    name: read the release request
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      go: ${{ steps.request.outputs.go }}
+      channel: ${{ steps.request.outputs.channel }}
+      justification: ${{ steps.request.outputs.justification }}
+      torch-version: ${{ steps.request.outputs.torch-version }}
+      pytorch-ref: ${{ steps.request.outputs.pytorch-ref }}
+      torchaudio-version: ${{ steps.request.outputs.torchaudio-version }}
+      torchaudio-ref: ${{ steps.request.outputs.torchaudio-ref }}
+      torchvision-version: ${{ steps.request.outputs.torchvision-version }}
+      torchvision-ref: ${{ steps.request.outputs.torchvision-ref }}
+      packages: ${{ steps.request.outputs.packages }}
+      companions: ${{ steps.request.outputs.companions }}
+      num-shards: ${{ steps.request.outputs.num-shards }}
+    steps:
+      - name: Checkout repository (for the request and prep scripts)
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          fetch-depth: 1
+          show-progress: false
+          persist-credentials: false
+
+      # Checks the request's shape, whether it has run or been released already,
+      # and that each ref still names the reviewed commit at the requested version.
+      - name: Read the release request
+        id: request
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NUM_SHARDS: "4"
+        run: |
+          set -euo pipefail
+          python3 scripts/publish/release_request.py \
+            --request "$RELEASE_REQUEST" --repository "$GITHUB_REPOSITORY" \
+            --release-repository "$RELEASE_REPOSITORY" --run-id "$GITHUB_RUN_ID" \
+            --github-output "$GITHUB_OUTPUT" --summary "$GITHUB_STEP_SUMMARY"
+          echo "num-shards=${NUM_SHARDS}" >> "$GITHUB_OUTPUT"
+
+      # What later runs find; see Note [One run per request]. The retention must
+      # stay above release_request.py's MAX_OPEN_DAYS.
+      - name: Record that this request has run
+        if: steps.request.outputs.go == 'true'
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: ${{ steps.request.outputs.marker }}
+          path: ${{ env.RELEASE_REQUEST }}
+          if-no-files-found: error
+          retention-days: 90
+          overwrite: true
+
+  # ===========================================================================
+  # The release's one human approval, before anything is built. Gating is
+  # GitHub's own: `woa-release-approval` carries the required reviewers, the run
+  # parks in `waiting` until one approves, and a rejection skips everything
+  # below. The reviewers approve the request as prep resolved it - shown in
+  # prep's summary - not the wheels: from here on build_run.py, select_cells.py,
+  # github_release.py and the Kitmaker dry run decide whether anything ships.
+  # So `woa-publish-release` carries no reviewers of its own, and the jobs that
+  # use it run unattended.
+  #
+  # Every job that holds publication scope needs this one, so nothing reaches
+  # the `release` channel unapproved. The environment holds no secrets and the
+  # job no permissions. Hosted, so a pending approval occupies no build pool;
+  # the wait is bounded by GitHub's 30-day cap on a pending deployment.
+  # ===========================================================================
+  approve:
+    name: approve the release
+    needs: prep
+    if: needs.prep.outputs.go == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: woa-release-approval
+    permissions: {}
+    steps:
+      - name: Note what was approved
+        shell: bash
+        env:
+          CHANNEL: ${{ needs.prep.outputs.channel }}
+          PACKAGES: ${{ needs.prep.outputs.packages }}
+          TORCH_VERSION: ${{ needs.prep.outputs.torch-version }}
+          PYTORCH_REF: ${{ needs.prep.outputs.pytorch-ref }}
+        run: |
+          echo "Approved: ${PACKAGES} for torch ${TORCH_VERSION} (pytorch ${PYTORCH_REF}) on the '${CHANNEL}' channel."
+          echo "The approver is in this run's review history."
+
+  build:
+    name: woa-${{ matrix.config.label }}-cu135-build
+    needs: [prep, approve]
+    if: needs.prep.outputs.go == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        # The nightly's `config` list, cell for cell, tiers included.
+        config: &config
+          - { version: "3.11", label: "py311", tier: "smoke" }
+          - { version: "3.12", label: "py312", tier: "smoke" }
+          - { version: "3.13", label: "py313", tier: "smoke" }
+          - { version: "3.14", label: "py314", tier: "smoke" }
+          - { version: "3.14t", label: "py314t", tier: "smoke" }
+          - { version: "3.15", label: "py315", tier: "full" }
+          - { version: "3.15t", label: "py315t", tier: "full" }
+    uses: ./.github/workflows/_woa-build.yml
+    with:
+      runner-base: woa-arm64
+      python-version: ${{ matrix.config.version }}
+      python-label: ${{ matrix.config.label }}
+      cuda-version: "13.5"
+      cuda-arch-list: "8.9;10.3+PTX;12.0;12.1+PTX"
+      build-environment: win-woa-arm64
+      pytorch-ref: ${{ needs.prep.outputs.pytorch-ref }}
+      release-version: ${{ needs.prep.outputs.torch-version }}
+      torchaudio-release-version: ${{ needs.prep.outputs.torchaudio-version }}
+      torchvision-release-version: ${{ needs.prep.outputs.torchvision-version }}
+      torchaudio-ref: ${{ needs.prep.outputs.torchaudio-ref }}
+      torchvision-ref: ${{ needs.prep.outputs.torchvision-ref }}
+      # The nightly's name: build_run.py finds each cell's wheels by it.
+      wheel-artifact: woa-${{ matrix.config.label }}-cu135-${{ github.run_id }}
+      build-host: ${{ vars.WOA_BUILD_HOST || 'native' }}
+
+  test:
+    name: woa-${{ matrix.config.label }}-cu135-arm64-test
+    # After publication, unlike the nightly: the tests and the signed-wheel
+    # validation share the WoA runners, and roughly ten runner-hours of tests
+    # queued first would hold the release back by hours. Publication never waited
+    # for the tests, so they still run whatever publication did.
+    needs: [prep, build, publication]
+    # As in the nightly: cells that built are tested even when another cell's
+    # build failed, and nothing is tested when the build stage was skipped.
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        config: *config
+    uses: ./.github/workflows/_woa-test.yml
+    with:
+      runner-base: woa-arm64
+      python-version: ${{ matrix.config.version }}
+      python-label: ${{ matrix.config.label }}
+      cuda-version: "13.5"
+      cuda-arch-list: "8.9;10.3+PTX;12.0;12.1+PTX"
+      build-environment: win-woa-arm64
+      test-tier: ${{ matrix.config.tier }}
+      test-config: "default"
+      num-shards: ${{ needs.prep.outputs.num-shards }}
+      wheel-artifact: woa-${{ matrix.config.label }}-cu135-${{ github.run_id }}
+
+  # ===========================================================================
+  # Sign and publish this run's wheels on the channel the request names. As in
+  # the nightly it needs only the builds - and the approval; the tests run once
+  # it is done, so publication rests on the build and the signed-wheel
+  # validation's smoke tests, not the full test suite.
+  #
+  #   rehearsal   draft GitHub Release; nothing is published
+  #   release     immutable GitHub Release, Kitmaker dry run, then production
+  #
+  # Holds `contents: write`, so nothing a PR can reach calls this file.
+  # ===========================================================================
+  publication:
+    name: sign and publish
+    needs: [prep, approve, build]
+    if: ${{ !cancelled() && needs.approve.result == 'success' && needs.build.result != 'skipped' && needs.prep.outputs.go == 'true' }}
+    # The group every caller of `_woa-sign-publish.yml` holds; see its header.
+    concurrency:
+      group: windows-woa-publish-${{ github.run_id }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      id-token: write
+      actions: read
+      attestations: write
+    uses: ./.github/workflows/_woa-sign-publish.yml
+    with:
+      build-run-id: ${{ github.run_id }}
+      channel: ${{ needs.prep.outputs.channel }}
+      # Every cell of the matrix above: a cell that fails to build, sign or validate
+      # stops publication before the immutable GitHub Release exists. See Note [A
+      # release publishes every cell or none] in scripts/publish/build_run.py.
+      python-versions: "3.11,3.12,3.13,3.14,3.14t,3.15,3.15t"
+      release-justification: ${{ needs.prep.outputs.justification }}
+      # See Note [A request names what it ships] in scripts/publish/release_request.py.
+      packages: ${{ needs.prep.outputs.packages }}
+      companions: ${{ needs.prep.outputs.companions }}
+      run-kitmaker-dry-run: ${{ needs.prep.outputs.channel == 'release' }}
+      run-kitmaker-release: ${{ needs.prep.outputs.channel == 'release' }}
+      runner-base: woa-arm64
+    secrets:
+      KITMAKER_API_TOKEN: ${{ secrets.KITMAKER_API_TOKEN }}
+
+  # The nightly's rollup, step for step, on days that built something.
+  test-summary:
+    name: test-summary
+    needs: test
+    if: ${{ always() && needs.test.result != 'skipped' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout this repository (for summary script)
+        uses: actions/checkout@9c091bb21b7c1c1d1991bb908d89e4e9dddfe3e0 # v7
+        with:
+          fetch-depth: 1
+          show-progress: false
+
+      - name: Aggregate failed test jobs
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          gh api --paginate \
+            "repos/${{ github.repository }}/actions/runs/${{ github.run_id }}/attempts/${{ github.run_attempt }}/jobs" \
+            -q '.jobs[]' | jq -s '.' > jobs.json
+          python3 scripts/test-summary/aggregate_failures.py \
+            --jobs-json jobs.json \
+            --title "PyTorch WoA test summary (run ${{ github.run_id }})" \
+            >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Download all shard test-reports
+        if: always()
+        continue-on-error: true
+        uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          pattern: test-reports-*
+          path: all-reports
+
+      - name: Aggregate failed tests across shards
+        if: always()
+        shell: bash
+        run: |
+          python3 scripts/test-summary/parse_failures.py \
+            --shards-root all-reports \
+            --title "Aggregate failed tests - all shards (run ${{ github.run_id }})" \
+            >> "$GITHUB_STEP_SUMMARY"

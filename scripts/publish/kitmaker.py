@@ -120,8 +120,12 @@ def release_requests(report: dict, *, channel: str, pic: str) -> list[ReleaseReq
         # GitHub's `%2B` for the `+` in a local version matches no asset name. GitHub serves
         # the literal-`+` form as the same asset.
         urls.setdefault(match.group(1), []).append(prefix + name)
-    if set(urls) != set(PROJECTS):
-        raise KitmakerError(f"expected wheels for {sorted(PROJECTS)}, found {sorted(urls)}")
+    # See Note [A release may ship torch alone] in wheel_repack.py.
+    expected = set(report.get("packages") or PROJECTS)
+    if "torch" not in expected or not expected <= set(PROJECTS):
+        raise KitmakerError(f"release report packages {sorted(expected)} must include torch and be some of {sorted(PROJECTS)}")
+    if set(urls) != expected:
+        raise KitmakerError(f"expected wheels for {sorted(expected)}, found {sorted(urls)}")
     return [
         ReleaseRequest(
             package=package,

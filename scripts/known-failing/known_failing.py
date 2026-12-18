@@ -137,11 +137,11 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
         ),
         Entry(
             reason=(
-                "sm89 with the cu135 toolkit: baddbmm 1_10000_10000_10000 fp16 exceeds the tolerance (4.0 vs 1e-5); "
-                "it passes on sm120 cu135 and on cu134, but with no GPU filter sm120 cu135 skips it too"
+                "sm89 with the cu134/cu135 toolkits: baddbmm 1_10000_10000_10000 fp16 exceeds the tolerance (4.0 vs "
+                "1e-5); cu135 since 12-16, cu134 on 12-17. It passes on sm120, but with no GPU filter sm120 skips it too"
             ),
             jobs=("x86",),
-            cuda=("cu135",),
+            cuda=("cu134", "cu135"),
             tests=("TestMatmulCudaCUDA::test_cublas_baddbmm_large_input_1_10000",),
         ),
     ),
@@ -231,11 +231,6 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
     "test_expanded_weights": Entry(reason="Not yet run on x86 RTX since leaving the Windows blocklist", jobs=("x86",)),
 
     # ---- WoA only ----
-    "test_torch": Entry(
-        reason="Currently failing, debug required",
-        jobs=("woa",),
-        tests=("TestTorch::test_qengine",),
-    ),
     "export/test_export_opinfo": Entry(
         reason="With CUDA available, FakeTensorMode runs a real .to('xpu') on a non-XPU build; upstream gap",
         jobs=("woa",),

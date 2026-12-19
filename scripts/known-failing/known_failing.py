@@ -323,6 +323,29 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
         jobs=("woa",),
         tests=("TestTorchbindAOTIDeviceCPU",),
     ),
+    # Hidden by upstream's Windows SM89+ blocklist ("test_ops" prefix) until pytorch/pytorch#209736 lands.
+    "test_ops_gradients": Entry(
+        reason=(
+            "complex128 linalg.qr gradcheck: Jacobian mismatch in the imaginary part on the APL LAPACK path. "
+            "Prefixes because --validate drops at most 3 name parts, so the passing float64 cases are skipped too"
+        ),
+        jobs=("woa",),
+        tests=(
+            "TestBwdGradientsCPU::test_fn_grad_linalg_qr",
+            "TestBwdGradientsCPU::test_fn_gradgrad_linalg_qr",
+        ),
+    ),
+    "test_ops_fwd_gradients": Entry(
+        reason=(
+            "complex128 linalg.qr forward-mode gradcheck: Jacobian mismatch in the imaginary part on the APL LAPACK "
+            "path. Prefixes because --validate drops at most 3 name parts, so the passing float64 cases are skipped too"
+        ),
+        jobs=("woa",),
+        tests=(
+            "TestFwdGradientsCPU::test_fn_fwgrad_bwgrad_linalg_qr",
+            "TestFwdGradientsCPU::test_forward_mode_AD_linalg_qr",
+        ),
+    ),
 
     # ---- Python 3.15 only (every job) ----
     "inductor/test_compiled_autograd": Entry(

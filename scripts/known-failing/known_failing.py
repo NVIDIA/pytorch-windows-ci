@@ -137,11 +137,11 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
         ),
         Entry(
             reason=(
-                "sm89 with the cu135 toolkit: baddbmm 1_10000_10000_10000 fp16 exceeds the tolerance (4.0 vs 1e-5); "
-                "it passes on sm120 cu135 and on cu134, but with no GPU filter sm120 cu135 skips it too"
+                "sm89 with the cu134/cu135 toolkits: baddbmm 1_10000_10000_10000 fp16 exceeds the tolerance (4.0 vs "
+                "1e-5); cu135 since 12-16, cu134 on 12-17. It passes on sm120, but with no GPU filter sm120 skips it too"
             ),
             jobs=("x86",),
-            cuda=("cu135",),
+            cuda=("cu134", "cu135"),
             tests=("TestMatmulCudaCUDA::test_cublas_baddbmm_large_input_1_10000",),
         ),
     ),
@@ -231,11 +231,6 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
     "test_expanded_weights": Entry(reason="Not yet run on x86 RTX since leaving the Windows blocklist", jobs=("x86",)),
 
     # ---- WoA only ----
-    "test_torch": Entry(
-        reason="Currently failing, debug required",
-        jobs=("woa",),
-        tests=("TestTorch::test_qengine",),
-    ),
     "export/test_export_opinfo": Entry(
         reason="With CUDA available, FakeTensorMode runs a real .to('xpu') on a non-XPU build; upstream gap",
         jobs=("woa",),
@@ -327,6 +322,29 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
         reason="LNK1112: an x64 object is linked into the ARM64 AOTI build; see pytorch/pytorch#207742",
         jobs=("woa",),
         tests=("TestTorchbindAOTIDeviceCPU",),
+    ),
+    # Hidden by upstream's Windows SM89+ blocklist ("test_ops" prefix) until pytorch/pytorch#209736 lands.
+    "test_ops_gradients": Entry(
+        reason=(
+            "complex128 linalg.qr gradcheck: Jacobian mismatch in the imaginary part on the APL LAPACK path. "
+            "Prefixes because --validate drops at most 3 name parts, so the passing float64 cases are skipped too"
+        ),
+        jobs=("woa",),
+        tests=(
+            "TestBwdGradientsCPU::test_fn_grad_linalg_qr",
+            "TestBwdGradientsCPU::test_fn_gradgrad_linalg_qr",
+        ),
+    ),
+    "test_ops_fwd_gradients": Entry(
+        reason=(
+            "complex128 linalg.qr forward-mode gradcheck: Jacobian mismatch in the imaginary part on the APL LAPACK "
+            "path. Prefixes because --validate drops at most 3 name parts, so the passing float64 cases are skipped too"
+        ),
+        jobs=("woa",),
+        tests=(
+            "TestFwdGradientsCPU::test_fn_fwgrad_bwgrad_linalg_qr",
+            "TestFwdGradientsCPU::test_forward_mode_AD_linalg_qr",
+        ),
     ),
 
     # ---- Python 3.15 only (every job) ----

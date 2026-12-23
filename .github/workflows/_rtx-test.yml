@@ -937,6 +937,12 @@ jobs:
             echo "The bound killed these process(es) - each one is a test file that hung outside a running test:"
             grep '"event": "fired"' "$rec" || true
           fi
+          # run_test.py hides the log of a file that passed on this retry.
+          retried=$(grep -c '"event": "dll_load_retry"' "$rec" || true)
+          if [ "${retried:-0}" -gt 0 ]; then
+            echo "::warning::${retried} test-file process(es) hit a transient DLL load failure importing torch and were run once more."
+            grep '"event": "dll_load_retry"' "$rec" || true
+          fi
           exit 0
 
       # The output-dir guard doubles as an "OOT tree is present" check: when

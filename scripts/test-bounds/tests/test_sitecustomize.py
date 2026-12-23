@@ -438,3 +438,90 @@ def test_e2e_child_processes_are_killed_too(tmp_path):
     # got there to write the marker.
     time.sleep(28)
     assert not marker.exists(), "grandchild survived the tree kill"
+
+
+# --------------------------------------------------------------------------- #
+# One more process after a transient DLL load failure
+#
+# The bodies raise the error themselves, so these run without torch. `runs`
+# counts the processes.
+# --------------------------------------------------------------------------- #
+DLL_ERROR = "DLL load failed while importing _C: The handle is invalid."
+FAIL_IMPORT = """
+import sys
+with open("runs", "a+") as f:
+    f.write("x")
+    f.seek(0)
+    n = len(f.read())
+print("process", n, sys.argv[1:], sys.flags.bytes_warning)
+if n <= {failures}:
+    raise ImportError({error!r})
+"""
+
+
+def _run_dll(tmp_path, failures=1, error=DLL_ERROR, then="", script="test_dll.py", bound="600"):
+    body = FAIL_IMPORT.format(failures=failures, error=error) + then
+    (tmp_path / script).write_text(body, encoding="utf-8")
+    rec = tmp_path / "rec.jsonl"
+    env = {
+        **os.environ,
+        "PYTHONPATH": str(PYTHONPATH_DIR),
+        "PER_PROCESS_TIMEOUT_SEC": bound,
+        "PER_PROCESS_TIMEOUT_LOG": str(rec),
+    }
+    proc = subprocess.run(
+        [sys.executable, "-bb", script, "-m", "(not serial)"],
+        cwd=tmp_path, env=env, capture_output=True, text=True, timeout=90,
+    )
+    events = [json.loads(l)["event"] for l in rec.read_text().splitlines()] if rec.exists() else []
+    return proc, len((tmp_path / "runs").read_text()), events
+
+
+def test_dll_load_error_gets_one_more_process(tmp_path):
+    proc, runs, events = _run_dll(tmp_path)
+    assert (proc.returncode, runs) == (0, 2), proc.stderr
+    assert events == ["armed", "dll_load_retry", "armed"]
+    # Both processes' output survives, and the second got the same command line.
+    assert proc.stdout.splitlines() == [
+        "process 1 ['-m', '(not serial)'] 2",
+        "process 2 ['-m', '(not serial)'] 2",
+    ]
+    assert DLL_ERROR in proc.stderr
+    assert "Retrying test_dll.py once" in proc.stderr
+
+
+def test_dll_load_error_is_retried_only_once(tmp_path):
+    proc, runs, _ = _run_dll(tmp_path, failures=9)
+    assert (proc.returncode, runs) == (1, 2)
+
+
+def test_dll_retry_keeps_the_exit_code(tmp_path):
+    proc, runs, _ = _run_dll(tmp_path, then="sys.exit(7)")
+    assert (proc.returncode, runs) == (7, 2)
+
+
+@windows_only
+def test_dll_retry_keeps_a_crash_code(tmp_path):
+    proc, runs, _ = _run_dll(tmp_path, then="import os; os._exit(0xC0000409 - 2**32)")
+    assert (proc.returncode, runs) == (0xC0000409, 2)
+
+
+@windows_only
+def test_dll_retry_is_still_bounded(tmp_path):
+    proc, runs, events = _run_dll(tmp_path, then="import time; time.sleep(120)", bound="3")
+    assert proc.returncode != 0 and runs == 2
+    assert events == ["armed", "dll_load_retry", "armed", "fired"]
+
+
+@pytest.mark.parametrize(
+    "kw",
+    [
+        {"error": "DLL load failed while importing _C: The specified module could not be found."},
+        {"script": "run_test.py"},
+        {"bound": ""},
+    ],
+)
+def test_nothing_else_is_retried(tmp_path, kw):
+    proc, runs, events = _run_dll(tmp_path, **kw)
+    assert (proc.returncode, runs) == (1, 1)
+    assert "dll_load_retry" not in events

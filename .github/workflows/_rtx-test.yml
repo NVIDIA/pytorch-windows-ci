@@ -746,6 +746,11 @@ jobs:
           # ---- run_test.py record the file as failed and move on instead
           # ---- of blocking its worker pool forever.
           PYTEST_ADDOPTS: "--timeout=${{ env.PER_TEST_TIMEOUT_SEC }} --timeout-method=thread ${{ env.KNOWN_FAILING_DESELECT }}"
+          # Known-failing C++ tests; known_failing.py can only name Python ones.
+          # On the cu132 and cu134 runners (driver 617.42) these two pick the
+          # wrong candidate in about half the attempts, on cu135 (621.47) never.
+          # Every gtest binary reads this. Never leave it empty: that runs no tests.
+          GTEST_FILTER: "${{ inputs.cuda-label == 'cu135' && '*' || '-TunableNearestTest.BorrowIsBenchmarkedAndTheFasterCandidateWins:TunableNearestTest.TheFasterDonorIsRecordedForTheBorrowShape' }}"
           # ---- per-process hang guard, covering the phases pytest-timeout
           # ---- cannot see: import, collection, and everything after the last
           # ---- test while the interpreter and CUDA context tear down. Two of

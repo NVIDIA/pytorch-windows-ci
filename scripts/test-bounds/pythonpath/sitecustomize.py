@@ -74,6 +74,22 @@ Note [Recording that it armed, without the noise]
     looking for failures, so naming this ``.log`` would feed it to the failure
     parser. ``.jsonl`` is ignored by it, and matches what runner-diagnostics
     already writes.
+
+Note [One more process after a transient DLL load failure]
+    On some nights a few test processes on the x86 runners can't load any DLL by
+    name and die importing torch, while the next process is fine. ``run_test.py``
+    retries failing tests, but not a file that never reached pytest, so each one
+    fails its shard. Nothing inside the broken process can repair it, so an armed
+    process that dies of exactly that error runs the same command once more and
+    exits with its code.
+
+    It lives here rather than in a patch to ``run_test.py`` because upstream edits
+    that file often and the patch would stop applying. Drop it once
+    pytorch/pytorch retries this itself.
+
+    ``run_test.py`` prints a file's log only if the file failed, so a retry that
+    worked would go unseen. It is recorded as ``dll_load_retry`` and the shard
+    reports the count.
 """
 
 import os
@@ -87,6 +103,9 @@ _RECORD_ENV = "PER_PROCESS_TIMEOUT_LOG"
 # enough that a healthy timer has certainly finished, and short relative to the
 # per-shard watchdog.
 _BACKSTOP_GRACE_SEC = 60.0
+
+_DLL_LOAD_ERROR = "DLL load failed while importing _C: The handle is invalid"
+_DLL_RETRY_ENV = "DLL_LOAD_RETRIED"
 
 
 def _configured_bound(environ=None):
@@ -271,6 +290,38 @@ def _arm(seconds, argv=None, stream=None, record_path=None):
     return timer
 
 
+def _retry_on_dll_load_error(timer, seconds):
+    """See Note [One more process after a transient DLL load failure]."""
+    if _DLL_RETRY_ENV in os.environ:
+        return
+    # Copied now, before the test file or torch changes it.
+    env = {**os.environ, _DLL_RETRY_ENV: "1"}
+    previous = sys.excepthook
+
+    def hook(exc_type, exc, tb):
+        previous(exc_type, exc, tb)
+        if not issubclass(exc_type, ImportError) or _DLL_LOAD_ERROR not in str(exc):
+            return
+        import faulthandler
+        import subprocess
+
+        print(
+            f"Retrying {sys.argv[0]} once: transient DLL load failure",
+            file=sys.stderr,
+            flush=True,
+        )
+        _record("dll_load_retry", seconds)
+        # The new process arms its own bound.
+        timer.cancel()
+        faulthandler.cancel_dump_traceback_later()
+        sys.stdout.flush()  # os._exit won't
+        rc = subprocess.call([sys.executable, *sys.orig_argv[1:]], env=env)
+        # os._exit takes a signed int; a Windows crash code is above that range.
+        os._exit(rc - 2**32 if rc >= 2**31 else rc)
+
+    sys.excepthook = hook
+
+
 def _main(argv=None, environ=None, stream=None, record_path=None):
     """Arm the bound if this process qualifies. Returns the timer, or ``None``."""
     seconds = _configured_bound(environ)
@@ -282,7 +333,9 @@ def _main(argv=None, environ=None, stream=None, record_path=None):
 
 
 try:
-    _main()
+    _timer = _main()
+    if _timer is not None:
+        _retry_on_dll_load_error(_timer, _configured_bound())
 except Exception:
     # A sitecustomize that raises breaks every python process on the runner.
     # Losing the bound is recoverable - the per-shard watchdog still applies.

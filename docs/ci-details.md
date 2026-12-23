@@ -510,6 +510,14 @@ warns if `<n>` is `0`. The file rides along in the `test-reports` artifact. It
 is `.jsonl` rather than `.log` because `parse_failures.py` scans that tree for
 `*.log` / `*.txt` when hunting failures.
 
+The same module retries one transient failure. On some nights a few x86 test
+processes die importing torch with `DLL load failed while importing _C: The
+handle is invalid`, while the next process is fine, and `run_test.py` does not
+retry a file that never reached pytest. An armed process that dies of exactly
+that error runs its command once more and exits with that result. Each retry is
+recorded as `dll_load_retry`, and the coverage step turns the count into a
+`::warning::`.
+
 Both bounds are sized from measured runs. `RUN_TEST_TIMEOUT_SEC` is 165 min
 against a slowest clean shard of 106 min and a slowest guarded one of 112 min.
 `PER_PROCESS_TIMEOUT_SEC` is 45 min against a slowest single invocation of

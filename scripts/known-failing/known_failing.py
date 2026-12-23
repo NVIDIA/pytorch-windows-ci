@@ -204,6 +204,14 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
         ),
         tests=("TestRoundedConversionCUDA::test_compile_cuda",),
     ),
+    "test_cuda_graph_utils": Entry(
+        reason=(
+            "added by pytorch/pytorch#210644, tested there only with CUDA 13.5: on the cu132 and cu134 "
+            "runners (driver 617.42) a launch-completion edge reads back with from_port 0"
+        ),
+        cuda=("cu132", "cu134"),
+        tests=("TestGetGraphData::test_edges_empty_fanout_and_edge_data",),
+    ),
 
     # ---- x86 only ----
     "test_multiprocessing": Entry(

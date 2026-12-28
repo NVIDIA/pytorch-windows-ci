@@ -331,6 +331,11 @@ KNOWN_FAILING: dict[str, Entry | tuple[Entry, ...]] = {
         jobs=("woa",),
         tests=("TestTorchbindAOTIDeviceCPU",),
     ),
+    "spincli/test_spin": Entry(
+        reason="runs lintrunner through uvx, and lintrunner has no win_arm64 wheel; added by pytorch/pytorch#210725",
+        jobs=("woa",),
+        tests=("TestSpinCli::test_pyfmt_windows_path",),
+    ),
     # Hidden by upstream's Windows SM89+ blocklist ("test_ops" prefix) until pytorch/pytorch#209736 lands.
     "test_ops_gradients": Entry(
         reason=(

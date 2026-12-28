@@ -511,10 +511,10 @@ is `.jsonl` rather than `.log` because `parse_failures.py` scans that tree for
 `*.log` / `*.txt` when hunting failures.
 
 The same module retries one transient failure. On some nights a few x86 test
-processes die importing torch with `DLL load failed while importing _C: The
-handle is invalid`, while the next process is fine, and `run_test.py` does not
-retry a file that never reached pytest. An armed process that dies of exactly
-that error runs its command once more and exits with that result. Each retry is
+processes die importing torch with `DLL load failed while importing <module>: The
+handle is invalid` (usually `_C`), while the next process is fine, and
+`run_test.py` does not retry a file that never reached pytest. An armed process
+that dies of that error runs its command once more and exits with that result. Each retry is
 recorded as `dll_load_retry`, and the coverage step turns the count into a
 `::warning::`.
 

@@ -104,7 +104,9 @@ _RECORD_ENV = "PER_PROCESS_TIMEOUT_LOG"
 # per-shard watchdog.
 _BACKSTOP_GRACE_SEC = 60.0
 
-_DLL_LOAD_ERROR = "DLL load failed while importing _C: The handle is invalid"
+# The end of "DLL load failed while importing <module>: The handle is invalid."
+# The module is whichever DLL comes first, usually _C but also _ctypes.
+_DLL_LOAD_ERROR = ": The handle is invalid"
 _DLL_RETRY_ENV = "DLL_LOAD_RETRIED"
 
 

@@ -477,8 +477,10 @@ def _run_dll(tmp_path, failures=1, error=DLL_ERROR, then="", script="test_dll.py
     return proc, len((tmp_path / "runs").read_text()), events
 
 
-def test_dll_load_error_gets_one_more_process(tmp_path):
-    proc, runs, events = _run_dll(tmp_path)
+@pytest.mark.parametrize("module", ["_C", "_ctypes"])
+def test_dll_load_error_gets_one_more_process(tmp_path, module):
+    error = DLL_ERROR.replace("_C", module)
+    proc, runs, events = _run_dll(tmp_path, error=error)
     assert (proc.returncode, runs) == (0, 2), proc.stderr
     assert events == ["armed", "dll_load_retry", "armed"]
     # Both processes' output survives, and the second got the same command line.
@@ -486,7 +488,7 @@ def test_dll_load_error_gets_one_more_process(tmp_path):
         "process 1 ['-m', '(not serial)'] 2",
         "process 2 ['-m', '(not serial)'] 2",
     ]
-    assert DLL_ERROR in proc.stderr
+    assert error in proc.stderr
     assert "Retrying test_dll.py once" in proc.stderr
 
 

@@ -316,7 +316,6 @@ def _retry_on_dll_load_error(timer, seconds):
         # The new process arms its own bound.
         timer.cancel()
         faulthandler.cancel_dump_traceback_later()
-        sys.stdout.flush()  # os._exit won't
         rc = subprocess.call([sys.executable, *sys.orig_argv[1:]], env=env)
         # os._exit takes a signed int; a Windows crash code is above that range.
         os._exit(rc - 2**32 if rc >= 2**31 else rc)

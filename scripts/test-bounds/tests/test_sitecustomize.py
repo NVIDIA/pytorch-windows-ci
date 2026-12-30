@@ -455,12 +455,15 @@ with open("runs", "a+") as f:
     n = len(f.read())
 print("process", n, sys.argv[1:], sys.flags.bytes_warning)
 if n <= {failures}:
+    {first}
     raise ImportError({error!r})
 """
 
 
-def _run_dll(tmp_path, failures=1, error=DLL_ERROR, then="", script="test_dll.py", bound="600"):
-    body = FAIL_IMPORT.format(failures=failures, error=error) + then
+def _run_dll(
+    tmp_path, failures=1, error=DLL_ERROR, first="pass", then="", script="test_dll.py", bound="600"
+):
+    body = FAIL_IMPORT.format(failures=failures, error=error, first=first) + then
     (tmp_path / script).write_text(body, encoding="utf-8")
     rec = tmp_path / "rec.jsonl"
     env = {
@@ -513,6 +516,20 @@ def test_dll_retry_is_still_bounded(tmp_path):
     proc, runs, events = _run_dll(tmp_path, then="import time; time.sleep(120)", bound="3")
     assert proc.returncode != 0 and runs == 2
     assert events == ["armed", "dll_load_retry", "armed", "fired"]
+
+
+def test_dll_retry_outlives_the_first_bound(tmp_path):
+    # The first process's timers are due at 8s, while the second is still running
+    # within its own bound. The backstop is moved up from 68s.
+    proc, runs, events = _run_dll(
+        tmp_path,
+        first="import faulthandler, time; faulthandler.dump_traceback_later(8, exit=True); time.sleep(5)",
+        then="import time; time.sleep(5); print('done')",
+        bound="8",
+    )
+    assert (proc.returncode, runs) == (0, 2), proc.stderr
+    assert events == ["armed", "dll_load_retry", "armed"]
+    assert proc.stdout.splitlines()[-1] == "done"
 
 
 @pytest.mark.parametrize(

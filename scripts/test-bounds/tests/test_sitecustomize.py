@@ -544,3 +544,97 @@ def test_nothing_else_is_retried(tmp_path, kw):
     proc, runs, events = _run_dll(tmp_path, **kw)
     assert (proc.returncode, runs) == (1, 1)
     assert "dll_load_retry" not in events
+
+
+# --------------------------------------------------------------------------- #
+# What closed the \KnownDlls handle (dll_load_trace.py)
+#
+# These close the real handle, so `import _ssl` fails with the real error.
+# --------------------------------------------------------------------------- #
+CLOSE_FROM_OUTSIDE = """
+import ctypes, sys
+k = ctypes.WinDLL("kernel32")
+k.OpenProcess.restype = ctypes.c_void_p
+k.DuplicateHandle.argtypes = [ctypes.c_void_p] * 4 + [ctypes.c_uint32, ctypes.c_int, ctypes.c_uint32]
+process = k.OpenProcess(0x40, False, int(sys.argv[1]))  # PROCESS_DUP_HANDLE
+assert k.DuplicateHandle(process, int(sys.argv[2]), None, None, 0, False, 1)  # DUPLICATE_CLOSE_SOURCE
+# Our own PID: in a venv, python.exe only launches the process that runs this.
+print(__import__("os").getpid(), flush=True)
+sys.stdin.read()
+"""
+HANDLE = "import dll_load_trace as t, os, subprocess; h = t._find_known_dlls()"
+
+
+def _retry_record(tmp_path):
+    records = [json.loads(l) for l in (tmp_path / "rec.jsonl").read_text().splitlines()]
+    return next(r for r in records if r["event"] == "dll_load_retry")
+
+
+@windows_only
+def test_dll_trace_names_an_outside_closer(tmp_path, monkeypatch):
+    monkeypatch.setenv("DLL_LOAD_TRACE", "1")
+    (tmp_path / "closer.py").write_text(CLOSE_FROM_OUTSIDE, encoding="utf-8")
+    first = (
+        f"{HANDLE}; p = subprocess.Popen([sys.executable, 'closer.py', str(os.getpid()), str(h)], "
+        "stdin=subprocess.PIPE, stdout=subprocess.PIPE); "
+        "open('closer', 'wb').write(p.stdout.readline()); import _ssl"
+    )
+    proc, runs, _ = _run_dll(tmp_path, first=first, error="not reached")
+    assert (proc.returncode, runs) == (0, 2), proc.stderr
+    assert "while importing _ssl: The handle is invalid" in proc.stderr
+    record = _retry_record(tmp_path)
+    assert record["known_dlls"] == "closed"
+    assert record["closed_by_self"] is False
+    assert record["closed_by_pid"] == int((tmp_path / "closer").read_text())
+    assert record["closed_by_image"].lower() == "python.exe"
+
+
+@windows_only
+def test_dll_trace_names_a_closer_in_the_process(tmp_path, monkeypatch):
+    monkeypatch.setenv("DLL_LOAD_TRACE", "1")
+    proc, runs, _ = _run_dll(
+        tmp_path, first=f"{HANDLE}; t._kernel32.CloseHandle(h); import _ssl", error="not reached"
+    )
+    assert (proc.returncode, runs) == (0, 2), proc.stderr
+    record = _retry_record(tmp_path)
+    assert record["closed_by_self"] is True
+    assert record["closed_by_image"].lower() == Path(sys.executable).name.lower()
+    assert any("ctypes" in frame for frame in record["closed_by_stack"]), record
+
+
+@windows_only
+def test_dll_trace_says_when_the_handle_is_fine(tmp_path, monkeypatch):
+    monkeypatch.setenv("DLL_LOAD_TRACE", "1")
+    _run_dll(tmp_path)
+    assert _retry_record(tmp_path)["known_dlls"] == "no close in the trace"
+
+
+@windows_only
+@pytest.mark.parametrize("bad_handle_first", [False, True])
+def test_dll_trace_leaves_a_healthy_process_alone(tmp_path, monkeypatch, bad_handle_first):
+    # While tracing, closing a bad handle raises. It must not kill the process, and
+    # must be back to a plain error after that, and once torch has loaded.
+    monkeypatch.setenv("DLL_LOAD_TRACE", "1")
+    then = f"""
+import dll_load_trace as t, types
+trace = next(f for f in sys.meta_path if isinstance(f, t.Trace))
+assert trace.running
+if {bad_handle_first}:
+    t._kernel32.CloseHandle(0x7FFC)
+    assert not trace.running
+    assert not t._kernel32.CloseHandle(0x7FFC)
+sys.modules["torch._C"] = types.ModuleType("torch._C")
+import colorsys
+assert not trace.running and trace not in sys.meta_path
+assert not t._kernel32.CloseHandle(0x7FFC)
+print("done")
+"""
+    proc, runs, _ = _run_dll(tmp_path, failures=0, then=then)
+    assert (proc.returncode, runs) == (0, 1), proc.stderr
+    assert proc.stdout.splitlines()[-1] == "done"
+
+
+def test_dll_trace_is_off_by_default(tmp_path, monkeypatch):
+    monkeypatch.delenv("DLL_LOAD_TRACE", raising=False)
+    _run_dll(tmp_path)
+    assert "known_dlls" not in _retry_record(tmp_path)

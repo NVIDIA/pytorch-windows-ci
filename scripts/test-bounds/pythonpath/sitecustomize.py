@@ -141,7 +141,7 @@ def _is_test_file_process(argv):
     return name.startswith("test_") and name.endswith(".py")
 
 
-def _record(event, seconds, path=None):
+def _record(event, seconds, path=None, **extra):
     """Append one JSON line about this process. Returns True if it was written.
 
     See Note [Recording that it armed, without the noise]. Best-effort by
@@ -181,6 +181,7 @@ def _record(event, seconds, path=None):
             "bound_sec": seconds,
             "script": os.path.basename(str(sys.argv[0])) if sys.argv else "",
             "utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
+            **extra,
         }, sort_keys=True) + "\n"
         payload = line.encode("utf-8")
 
@@ -292,6 +293,22 @@ def _arm(seconds, argv=None, stream=None, record_path=None):
     return timer
 
 
+def _start_dll_load_trace():
+    """Return a function that says what closed the ``\\KnownDlls`` handle.
+
+    See dll_load_trace.py. If ``ctypes`` can't load, the handle was already gone.
+    """
+    if os.environ.get("DLL_LOAD_TRACE") != "1":
+        return dict
+    try:
+        import dll_load_trace
+
+        return dll_load_trace.Trace().report
+    except Exception as e:
+        error = f"trace did not start: {type(e).__name__}: {e}"
+        return lambda: {"known_dlls": error}
+
+
 def _retry_on_dll_load_error(timer, seconds):
     """See Note [One more process after a transient DLL load failure]."""
     if _DLL_RETRY_ENV in os.environ:
@@ -299,11 +316,13 @@ def _retry_on_dll_load_error(timer, seconds):
     # Copied now, before the test file or torch changes it.
     env = {**os.environ, _DLL_RETRY_ENV: "1"}
     previous = sys.excepthook
+    trace_report = _start_dll_load_trace()
 
     def hook(exc_type, exc, tb):
         previous(exc_type, exc, tb)
         if not issubclass(exc_type, ImportError) or _DLL_LOAD_ERROR not in str(exc):
             return
+        trace = trace_report()
         import faulthandler
         import subprocess
 
@@ -312,7 +331,7 @@ def _retry_on_dll_load_error(timer, seconds):
             file=sys.stderr,
             flush=True,
         )
-        _record("dll_load_retry", seconds)
+        _record("dll_load_retry", seconds, **trace)
         # The new process arms its own bound.
         timer.cancel()
         faulthandler.cancel_dump_traceback_later()

@@ -755,7 +755,7 @@ jobs:
           # ---- cannot see: import, collection, and everything after the last
           # ---- test while the interpreter and CUDA context tear down. Two of
           # ---- the shards lost to a hang froze in exactly those phases. This
-          # ---- directory holds nothing but sitecustomize.py, which `site`
+          # ---- directory holds sitecustomize.py (and a helper), which `site`
           # ---- imports at interpreter startup; it arms only in processes whose
           # ---- argv[0] is a test file, so run_test.py itself is never bounded.
           # ---- See scripts/test-bounds/pythonpath/sitecustomize.py.
@@ -764,6 +764,9 @@ jobs:
           # PYTHONPATH needs setting, and it is scoped to this step so no other
           # step's python sees it.
           PYTHONPATH: ${{ github.workspace }}/oot/scripts/test-bounds/pythonpath
+          # Temporary: on a DLL load failure, the retry's record also says what
+          # closed the process's \KnownDlls handle. See dll_load_trace.py there.
+          DLL_LOAD_TRACE: "1"
         # Tee the harness output into the test-reports tree so the summary
         # parser can recover failures that never make it into JUnit XML
         # (hard crashes, collection/import errors, whole-file aborts). The
